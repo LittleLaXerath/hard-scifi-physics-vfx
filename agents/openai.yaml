@@ -1,0 +1,4 @@
+interface:
+  display_name: "硬科幻物理与特效"
+  short_description: "6-DoF 推力分配计算器、牛顿空天动力学、挂点弹道、Zero-G爆破、真空声学与渲染前硬拦截物理审计。"
+  default_prompt: "用 $hard-scifi-physics-vfx 的 thruster_solver.py 生成 6-DoF 推力指令，核对 C3 横滚、威胁因果规避、炮口裁剪与零提前爆炸，并跑通 audit_newton_physics.py 审计。"
