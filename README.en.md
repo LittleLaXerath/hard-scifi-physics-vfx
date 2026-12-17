@@ -26,7 +26,7 @@
 
 It distills real production lessons into a **6-DoF rigid-body thruster allocation solver, technical reference manuals, and a programmatic pre-render hard-gate auditor**—eliminating classic sci-fi VFX immersion breakers such as high-throttle retrograde braking in vacuum, hand-keyed RCS desync, dodging empty air without threats, elongated tracers piercing backward through the fuselage, premature explosions before projectile contact, and buoyant terrestrial mushroom clouds in Zero-G.
 
-## Four Core Capabilities
+## Core Capabilities & Optional Reference
 
 1. **6-DoF Rigid-Body Newtonian Thruster Allocation Solver ([`scripts/thruster_solver.py`](./scripts/thruster_solver.py))**
    - Zero external dependencies (Python 3 stdlib only), supporting both uniform and time-ramped slow-motion timestamps $\tau(f)$.
@@ -43,6 +43,8 @@ It distills real production lessons into a **6-DoF rigid-body thruster allocatio
    - **Zero Premature Detonation Causality**: enforces `fx_first_frame >= impact_frame` across every fireball, flash, OpenVDB plume, and hull breach, banning early detonations and unattributed ghost sparks.
 4. **Pre-Render Hard-Gate Physics Auditor ([`scripts/audit_newton_physics.py`](./scripts/audit_newton_physics.py))**
    - Exits with non-zero status (`1`) to block rendering whenever any hard physics threshold fails; runs standalone on telemetry JSON or directly inside headless Blender 5.x on `.blend` scenes (`BVHTree` armor impacts, clearances, hull symmetry, and Zero-G fluid domains).
+5. **Optional Engineering Dynamics & Aerospace Sanity-Check Reference ([`references/engineering-dynamics-and-aerospace-reference.md`](./references/engineering-dynamics-and-aerospace-reference.md))**
+   - **Explicitly optional (not a hard blocking gate)** so creative sci-fi tech remains unconstrained while catching accidental physics absurdities: rigid-body inertia & eccentric impact spin, rotating-frame Coriolis terms, inelastic CoR impacts, two-plane dynamic balancing & gear trains, two-body astrodynamics & plane-change $\Delta V$, vacuum under-expanded nozzle plumes, ballistic re-entry G-load & blunt-body heating, Stefan–Boltzmann vacuum radiation balance, atmospheric coordinated turns, 6-DoF $I_{xz}$ coupling, and aeroelastic flutter.
 
 ## Hard-Gate Thresholds Summary
 
@@ -67,7 +69,8 @@ hard-scifi-physics-vfx/
 │   ├── newtonian-spaceflight.md               # 6-DoF dynamics, thruster allocation, C³ roll & causal evasion
 │   ├── ballistics-and-ordnance.md             # Launch physics, dynamic muzzle clipping & impact causality
 │   ├── zerog-vfx-and-acoustics.md             # Zero-G OpenVDB, fracture inertia, vacuum acoustics, AgX color
-│   └── blender-physics-and-rigging-qa.md      # Blender 5.x caching, symmetry sealing, BVHTree QA & pre-roll
+│   ├── blender-physics-and-rigging-qa.md      # Blender 5.x caching, symmetry sealing, BVHTree QA & pre-roll
+│   └── engineering-dynamics-and-aerospace-reference.md  # Optional dynamics & aerospace sanity-check handbook
 └── scripts/
     ├── thruster_solver.py                     # Zero-dependency 6-DoF Newtonian thruster allocation solver
     ├── audit_newton_physics.py                # Standalone JSON / Blender .blend hard-gate auditor

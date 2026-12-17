@@ -23,6 +23,7 @@ description: >-
 - [武器弹道、挂点发射与火力分级](references/ballistics-and-ordnance.md)：挂点实时 `matrix_world`、**炮口动态裁剪零后穿红线**、初速继承、前向攻击视锥、全帧速度切向对齐、`BVHTree` 迎弹面命中、**全片零提前爆炸因果律**与五级火力视觉规范。
 - [零重力爆破、结构断裂、光学与声学](references/zerog-vfx-and-acoustics.md)：Zero-G OpenVDB（零重力零浮力）、非均匀剪切断裂与恒速自旋残骸、真空传导声学、AgX 阵营防偏色。
 - [Blender 5.3 物理烘焙、对称封合与防穿模 QA](references/blender-physics-and-rigging-qa.md)：确定性缓存、不对称解包舱门镜像封合、炮塔/挂架 `BVHTree` 零穿模、开场负帧预热。
+- [工程动力学与空天物理参考手册（可选纠错工具箱）](references/engineering-dynamics-and-aerospace-reference.md)：**非强制硬门禁**；汇总刚体惯量与平行轴估算、旋转系科里奥利力、非弹性碰撞恢复系数、双面动平衡与齿轮速比、二体轨道与变倾角 $\Delta V$、拉瓦尔喷管真空羽流、弹道再入过载与钝头气动加热、真空 $T^4$ 辐射热平衡、大气协调盘旋与 6-DoF 惯性耦合及气动弹性颤振公式，用于快速排查和纠正无意引入的荒谬物理错误。
 
 ## 强制物理门禁检查流（Hard Physics Gate）
 

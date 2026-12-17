@@ -26,7 +26,7 @@
 
 它将硬科幻太空空战实战中反复踩坑的物理与视效规律沉淀为**可复用的 6-DoF 刚体推力分配计算器、工程规范手册、以及渲染前自动阻断的程序化硬拦截审计脚本**——彻底杜绝“高油门真空倒减速”“手写 RCS 与滚转不同步”“无威胁空域躲空气”“长条曳光后穿机身”“弹头未触面提前爆炸”“太空爆炸冒地球蘑菇云”等常见穿帮。
 
-## 四大核心能力
+## 核心能力与可选参考
 
 1. **6-DoF 刚体牛顿推力分配计算器（[`scripts/thruster_solver.py`](./scripts/thruster_solver.py)）**
    - 零外部依赖（纯 Python 3 标准库），支持均匀及非均匀慢镜时间戳 $\tau(f)$。
@@ -43,6 +43,8 @@
    - **全片零提前爆炸因果律**：所有爆炸火球、闪光、VDB、破口必须满足 `fx_first_frame >= impact_frame`，严禁未命中抢跑起爆与幽灵火花。
 4. **渲染前硬拦截物理审计（[`scripts/audit_newton_physics.py`](./scripts/audit_newton_physics.py)）**
    - 任一硬红线不通过直接返回非零退出码 `1` 阻断渲染；支持独立遥测 JSON 与 Blender 5.x 后台 `.blend` 实景（`BVHTree` 命中/穿模/对称封合/Zero-G 流体域）双模式。
+5. **工程动力学与空天物理可选纠错参考（[`references/engineering-dynamics-and-aerospace-reference.md`](./references/engineering-dynamics-and-aerospace-reference.md)）**
+   - **非强制硬门禁**，不限制合理科幻设定；集中收录刚体惯量与偏心致旋、旋转系科里奥利力、非弹性碰撞、双面动平衡与齿轮比、轨道力学与火箭方程、真空欠膨胀羽流、大气再入过载/钝头加热、真空 $T^4$ 辐射散热、大气协调盘旋与气动弹性颤振等经典公式及「常见荒谬物理错误速查表」，用于按需核验与纠正穿帮。
 
 ## 硬性审计红线速查
 
@@ -67,7 +69,8 @@ hard-scifi-physics-vfx/
 │   ├── newtonian-spaceflight.md               # 6-DoF 动力学、推力分配、C³ 横滚与威胁规避
 │   ├── ballistics-and-ordnance.md             # 武器弹道、炮口裁剪与零提前爆炸因果律
 │   ├── zerog-vfx-and-acoustics.md             # Zero-G OpenVDB、结构断裂、真空声学、AgX 防偏色
-│   └── blender-physics-and-rigging-qa.md      # Blender 5.x 烘焙、对称封合、BVHTree 零穿模与负帧预热
+│   ├── blender-physics-and-rigging-qa.md      # Blender 5.x 烘焙、对称封合、BVHTree 零穿模与负帧预热
+│   └── engineering-dynamics-and-aerospace-reference.md  # 可选工程动力学与空天物理纠错手册（非强制）
 └── scripts/
     ├── thruster_solver.py                     # 零依赖 6-DoF 刚体牛顿推力分配求解器
     ├── audit_newton_physics.py                # 独立 JSON / Blender .blend 硬拦截审计脚本
