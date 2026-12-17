@@ -2,7 +2,7 @@
 
 # hard-scifi-physics-vfx
 
-**Hard Sci-Fi Newtonian Spaceflight · 6-DoF Thruster Allocation Solver · Ballistics & Pre-Render Hard-Gate Physics Auditor**
+**Hard Sci-Fi Newtonian Spaceflight · 6-DoF Thruster Allocation Solver · Pre-Render Hard-Gate Auditor · Optional Aerospace Sanity-Check Reference**
 
 <p>
   <a href="./README.md"><img src="https://img.shields.io/badge/%E8%AF%AD%E8%A8%80-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-374151?style=for-the-badge" alt="简体中文"></a>
@@ -13,6 +13,7 @@
   <img src="https://img.shields.io/badge/Python-3.10%2B%20Zero%20Deps-059669?style=flat-square" alt="Python Zero Dependencies">
   <img src="https://img.shields.io/badge/Blender-5.x%20Compatible-ea580c?style=flat-square" alt="Blender 5.x">
   <img src="https://img.shields.io/badge/Physics%20Gate-Hard%20Blocking-dc2626?style=flat-square" alt="Hard Blocking Gate">
+  <img src="https://img.shields.io/badge/Aerospace%20Ref-Optional%20Sanity--Check-7c3aed?style=flat-square" alt="Optional Aerospace Reference">
   <img src="https://img.shields.io/badge/Unit%20Tests-18%20Passed-16a34a?style=flat-square" alt="18 Unit Tests Passed">
 </p>
 
@@ -24,7 +25,9 @@
 
 `hard-scifi-physics-vfx` is a reusable **Agent Skill** (for Codex, Claude Code, Antigravity, Copilot CLI, etc.) and **zero-dependency Python toolchain** built for physically grounded hard sci-fi spaceflight, naval/fighter combat VFX, and Blender 5.x production pipelines.
 
-It distills real production lessons into a **6-DoF rigid-body thruster allocation solver, technical reference manuals, and a programmatic pre-render hard-gate auditor**—eliminating classic sci-fi VFX immersion breakers such as high-throttle retrograde braking in vacuum, hand-keyed RCS desync, dodging empty air without threats, elongated tracers piercing backward through the fuselage, premature explosions before projectile contact, and buoyant terrestrial mushroom clouds in Zero-G.
+It distills real production lessons into a **6-DoF rigid-body thruster allocation solver, technical reference manuals, a programmatic pre-render hard-gate auditor, and an optional engineering dynamics & aerospace physics sanity-check handbook**—enforcing hard Newtonian causality (eliminating high-throttle vacuum braking, hand-keyed RCS desync, dodging empty air, backward-piercing tracers, premature detonations, and terrestrial mushroom clouds in Zero-G) while catching accidental orbital, re-entry, thermal, rotating-mechanism, and atmospheric-flight absurdities without constraining creative sci-fi tech.
+
+---
 
 ## Core Capabilities & Optional Reference
 
@@ -44,9 +47,11 @@ It distills real production lessons into a **6-DoF rigid-body thruster allocatio
 4. **Pre-Render Hard-Gate Physics Auditor ([`scripts/audit_newton_physics.py`](./scripts/audit_newton_physics.py))**
    - Exits with non-zero status (`1`) to block rendering whenever any hard physics threshold fails; runs standalone on telemetry JSON or directly inside headless Blender 5.x on `.blend` scenes (`BVHTree` armor impacts, clearances, hull symmetry, and Zero-G fluid domains).
 5. **Optional Engineering Dynamics & Aerospace Sanity-Check Reference ([`references/engineering-dynamics-and-aerospace-reference.md`](./references/engineering-dynamics-and-aerospace-reference.md))**
-   - **Explicitly optional (not a hard blocking gate)** so creative sci-fi tech remains unconstrained while catching accidental physics absurdities: rigid-body inertia & eccentric impact spin, rotating-frame Coriolis terms, inelastic CoR impacts, two-plane dynamic balancing & gear trains, two-body astrodynamics & plane-change $\Delta V$, vacuum under-expanded nozzle plumes, ballistic re-entry G-load & blunt-body heating, Stefan–Boltzmann vacuum radiation balance, atmospheric coordinated turns, 6-DoF $I_{xz}$ coupling, and aeroelastic flutter.
+   - **Explicitly optional (not a hard blocking gate)** so creative sci-fi tech remains unconstrained while catching accidental physics absurdities across rigid-body inertia, rotating-frame Coriolis forces, inelastic impacts, two-plane dynamic balancing & gear trains, astrodynamics, vacuum nozzle plumes, re-entry heating, radiative thermal balance, atmospheric turns, and aeroelastic flutter.
 
-## Hard-Gate Thresholds Summary
+---
+
+## 1. Hard-Gate Thresholds Summary (Mandatory Blocking Gate)
 
 | Check | Hard Gate (`FAIL` blocks render) |
 |---|---|
@@ -58,26 +63,48 @@ It distills real production lessons into a **6-DoF rigid-body thruster allocatio
 | Armor Hit & Impact Causality | `BVHTree` surface error `< 0.5 m`, front-facing normal, `fx_first_frame >= impact_frame` (0 early detonations) |
 | Zero-G VFX & Geometry QA | `gravity = buoyancy_density = buoyancy_heat = 0.0`; clearance `≥ 0.5 m`; mirrored hull symmetry verified |
 
+---
+
+## 2. Optional Engineering Physics Sanity-Check Coverage (Non-Blocking)
+
+> See [`references/engineering-dynamics-and-aerospace-reference.md`](./references/engineering-dynamics-and-aerospace-reference.md) (Chinese handbook with standard engineering equations). Strictly **optional**—used for quick parameter estimates and spotting accidental physics contradictions, **never a blocking render gate**.
+
+| Domain | Core Engineering Methods & Formulas | Typical Absurdities Caught |
+|---|---|---|
+| **Rigid-Body Dynamics & Inertia** | $t\text{-}n$ curvature accel, rotating-frame Coriolis $2\boldsymbol{\omega}\times\mathbf{v}_{\text{rel}}$, d'Alembert apparent G-load, inelastic CoR ($e<1$) impact splitting, eccentric spin $\omega'=m_bv_bd_\perp/I$, parallel-axis theorem $I_P=\bar{I}+md^2$ | Center-of-mass hits spinning ships violently, 100% elastic armor bounce, radial drops inside spinning stations ignoring Coriolis deflection, guessed inertia tensors or double-counted kinetic energy |
+| **Rotating Mechanisms & Gears** | Single-plane static balance $\sum m_i\mathbf{R}_i=0$ vs two-plane dynamic couple balance $\sum m_i\mathbf{R}_i z_i=0$, external gear ratio $\omega_2/\omega_1=-N_1/N_2$ & compound gear trains | Damaged spinning ring station rotating smoothly with zero wobble/nutation, large gears spinning faster than mating pinions or external meshing gears turning the same direction |
+| **Astrodynamics, Propulsion, Re-entry & Thermal** | Vis-viva & $r=R+h$, Hohmann vs bi-elliptic threshold, plane change $\Delta V=2V_i\sin(\alpha/2)$, Tsiolkovsky rocket equation, vacuum under-expanded nozzles, ballistic peak G-load $a_{\max}=\frac{V^2\beta\sin\gamma}{2e}$ & blunt-body heat $Q\propto C_f/C_D$, Stefan–Boltzmann radiation $Q=\varepsilon\sigma A T^4$ | Atmospheric shock diamonds in vacuum plumes, "instant deep-freeze in vacuum" with no warship radiators, casual $60^\circ$ LEO plane turns, needle-sharp fighters diving straight into atmosphere at $7.7\text{ km/s}$ unscathed |
+| **Atmospheric Flight & Aeroelasticity** | Induced drag & accelerated high-G stall, coordinated turn $n=1/\cos\phi$ & $R=V^2/(g\tan\phi)$, full 6-DoF Euler equations with $I_{xz}$ coupling, Short Period / Phugoid / Dutch Roll / Spiral modes, forward-sweep divergence & bending-torsion flutter | Wing-level ($\phi=0^\circ$) tight high-speed atmospheric turns, treating stall as "too slow" only, rigid up-and-down wing flapping instead of coupled bending-torsion flutter during overspeed breakup |
+
+---
+
 ## Repository Structure
 
 ```text
 hard-scifi-physics-vfx/
-├── SKILL.md                                   # Agent skill entry point & 5-step hard physics gate
-├── README.md / README.en.md                   # Bilingual Chinese / English documentation
-├── agents/openai.yaml                         # Cross-agent interface metadata
+├── SKILL.md                                             # Agent skill entry point & 5-step hard physics gate
+├── README.md / README.en.md                             # Bilingual Chinese / English documentation (button switcher)
+├── agents/openai.yaml                                   # Cross-agent interface metadata
 ├── references/
-│   ├── newtonian-spaceflight.md               # 6-DoF dynamics, thruster allocation, C³ roll & causal evasion
-│   ├── ballistics-and-ordnance.md             # Launch physics, dynamic muzzle clipping & impact causality
-│   ├── zerog-vfx-and-acoustics.md             # Zero-G OpenVDB, fracture inertia, vacuum acoustics, AgX color
-│   ├── blender-physics-and-rigging-qa.md      # Blender 5.x caching, symmetry sealing, BVHTree QA & pre-roll
+│   ├── newtonian-spaceflight.md                         # 6-DoF dynamics, thruster allocation, C³ roll & causal evasion
+│   ├── ballistics-and-ordnance.md                       # Launch physics, dynamic muzzle clipping & impact causality
+│   ├── zerog-vfx-and-acoustics.md                       # Zero-G OpenVDB, fracture inertia, vacuum acoustics, AgX color
+│   ├── blender-physics-and-rigging-qa.md                # Blender 5.x caching, symmetry sealing, BVHTree QA & pre-roll
 │   └── engineering-dynamics-and-aerospace-reference.md  # Optional dynamics & aerospace sanity-check handbook
 └── scripts/
-    ├── thruster_solver.py                     # Zero-dependency 6-DoF Newtonian thruster allocation solver
-    ├── audit_newton_physics.py                # Standalone JSON / Blender .blend hard-gate auditor
-    └── test_audit_newton_physics.py           # 18 positive/negative unit tests (including headless Blender)
+    ├── thruster_solver.py                               # Zero-dependency 6-DoF Newtonian thruster allocation solver
+    ├── audit_newton_physics.py                          # Standalone JSON / Blender .blend hard-gate auditor
+    └── test_audit_newton_physics.py                     # 18 positive/negative unit tests (including headless Blender)
 ```
 
-## Quick Start
+---
+
+## Quick Start & Agent Setup
+
+### Using as an AI Agent Skill
+Clone or symlink this repository into your agent's `skills/hard-scifi-physics-vfx/` directory (e.g., `~/.codex/skills/`, `~/.claude/skills/`, `~/.gemini/config/skills/`, or workspace `.agents/skills/`). The agent will automatically discover [`SKILL.md`](./SKILL.md), all reference manuals, and the Python scripts.
+
+### Standalone CLI Usage
 
 ```bash
 # 1. Run all 18 unit tests (zero external dependencies; auto-runs Blender .blend tests if Blender 5.x is installed)
