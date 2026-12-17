@@ -1,0 +1,95 @@
+<div align="center">
+
+# hard-scifi-physics-vfx
+
+**Hard Sci-Fi Newtonian Spaceflight · 6-DoF Thruster Allocation Solver · Ballistics & Pre-Render Hard-Gate Physics Auditor**
+
+<p>
+  <a href="./README.md"><img src="https://img.shields.io/badge/%E8%AF%AD%E8%A8%80-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-374151?style=for-the-badge" alt="简体中文"></a>
+  <a href="./README.en.md"><img src="https://img.shields.io/badge/Language-English-2563eb?style=for-the-badge" alt="English"></a>
+</p>
+
+<p>
+  <img src="https://img.shields.io/badge/Python-3.10%2B%20Zero%20Deps-059669?style=flat-square" alt="Python Zero Dependencies">
+  <img src="https://img.shields.io/badge/Blender-5.x%20Compatible-ea580c?style=flat-square" alt="Blender 5.x">
+  <img src="https://img.shields.io/badge/Physics%20Gate-Hard%20Blocking-dc2626?style=flat-square" alt="Hard Blocking Gate">
+  <img src="https://img.shields.io/badge/Unit%20Tests-18%20Passed-16a34a?style=flat-square" alt="18 Unit Tests Passed">
+</p>
+
+</div>
+
+---
+
+## Overview
+
+`hard-scifi-physics-vfx` is a reusable **Agent Skill** (for Codex, Claude Code, Antigravity, Copilot CLI, etc.) and **zero-dependency Python toolchain** built for physically grounded hard sci-fi spaceflight, naval/fighter combat VFX, and Blender 5.x production pipelines.
+
+It distills real production lessons into a **6-DoF rigid-body thruster allocation solver, technical reference manuals, and a programmatic pre-render hard-gate auditor**—eliminating classic sci-fi VFX immersion breakers such as high-throttle retrograde braking in vacuum, hand-keyed RCS desync, dodging empty air without threats, elongated tracers piercing backward through the fuselage, premature explosions before projectile contact, and buoyant terrestrial mushroom clouds in Zero-G.
+
+## Four Core Capabilities
+
+1. **6-DoF Rigid-Body Newtonian Thruster Allocation Solver ([`scripts/thruster_solver.py`](./scripts/thruster_solver.py))**
+   - Zero external dependencies (Python 3 stdlib only), supporting both uniform and time-ramped slow-motion timestamps $\tau(f)$.
+   - Computes exact body-frame linear acceleration $\mathbf{a}_b = \mathbf{q}^{-1}\ddot{\mathbf{p}}$, Lie-algebra angular velocity $\boldsymbol{\omega}_b$, angular acceleration $\dot{\boldsymbol{\omega}}_b$, and Euler rigid-body wrench demands $\mathbf{F}_{\text{req}}, \boldsymbol{\tau}_{\text{req}}$ from arbitrary trajectory samples $\mathbf{p}(\tau), \mathbf{q}(\tau)$, mass $m$, and inertia tensor $\mathbf{I}$.
+   - Uses diagonally preconditioned adaptive-restart FISTA with exact Active-Set linear polishing to solve bounded non-negative thrust commands $u_k(\tau) \in [0, 1]$ (`< 2%` normalized wrench residual).
+   - Ships with a **Fly-by-Wire Vacuum Space Fighter** preset (`Main_L/R` axial `+Y`, zero-lever-arm ventral CoM `+Z` centripetal RCS, aft pitch RCS, wingtip pure roll couples, keel yaw RCS) plus a $C^3$-continuous septic smoothstep (`c3_smoothstep`).
+2. **Newtonian Spaceflight & Threat-Causal Evasion Doctrine ([`references/newtonian-spaceflight.md`](./references/newtonian-spaceflight.md))**
+   - Mandates unified 6-DoF thruster allocation across all main engines and RCS ports (forbids hand-animated isolated RCS pulses).
+   - Enforces $C^3$-smooth roll profiles with 100% wingtip roll-couple synchronization and full attitude-RCS shutoff during zero-angular-acceleration cruise.
+   - Enforces **threat-triggered evasion**: disciplined level cruise by default, triggering asymmetric 3D evasion only when real incoming ordnance intersects the un-evaded straight-line corridor (zero "dodging empty air").
+3. **Ballistics, Muzzle Dynamic Clipping & Impact Causality ([`references/ballistics-and-ordnance.md`](./references/ballistics-and-ordnance.md))**
+   - Live evaluated `matrix_world` muzzle launches, parent velocity inheritance, forward firing cones, and full-frame instantaneous velocity alignment (zero crab-walking).
+   - **Muzzle Dynamic Clipping**: clamps tracer streaks to $s_{\text{tail}} = \max(0, s_{\text{front}} - L_{\text{streak}})$ and checks local axial bounds so streaks and muzzle flashes never pierce backward through the fuselage or engines.
+   - **Zero Premature Detonation Causality**: enforces `fx_first_frame >= impact_frame` across every fireball, flash, OpenVDB plume, and hull breach, banning early detonations and unattributed ghost sparks.
+4. **Pre-Render Hard-Gate Physics Auditor ([`scripts/audit_newton_physics.py`](./scripts/audit_newton_physics.py))**
+   - Exits with non-zero status (`1`) to block rendering whenever any hard physics threshold fails; runs standalone on telemetry JSON or directly inside headless Blender 5.x on `.blend` scenes (`BVHTree` armor impacts, clearances, hull symmetry, and Zero-G fluid domains).
+
+## Hard-Gate Thresholds Summary
+
+| Check | Hard Gate (`FAIL` blocks render) |
+|---|---|
+| Craft G-Load & Jerk | Standard fighter `≤ 9.0 G` (liquid-G cockpit `≤ 12.5 G`), capital ship `≤ 2.0 G`, Jerk `≤ 120 G/s` |
+| Throttle–Accel Causality | No sustained retrograde deceleration ($a_\parallel < -0.5\text{ m/s}^2$) while `throttle > 0.5` without retro burn |
+| 6-DoF Allocation & RCS Sync | Wrench residual `< 2%`; 100% roll-accel ↔ wingtip RCS sync; ventral `rcs_trans` parasitic lever arm `≤ 0.05 m` |
+| Threat-Triggered Evasion | Every evasive maneuver window must have real incoming threat(s) crossing straight-line corridor `≤ 20 m` |
+| Muzzle Clipping & Ballistics | Muzzle offset `< 0.15 m`, cone `≤ 20°`, crab angle `< 1.5°`, zero backward tracer/flash penetration |
+| Armor Hit & Impact Causality | `BVHTree` surface error `< 0.5 m`, front-facing normal, `fx_first_frame >= impact_frame` (0 early detonations) |
+| Zero-G VFX & Geometry QA | `gravity = buoyancy_density = buoyancy_heat = 0.0`; clearance `≥ 0.5 m`; mirrored hull symmetry verified |
+
+## Repository Structure
+
+```text
+hard-scifi-physics-vfx/
+├── SKILL.md                                   # Agent skill entry point & 5-step hard physics gate
+├── README.md / README.en.md                   # Bilingual Chinese / English documentation
+├── agents/openai.yaml                         # Cross-agent interface metadata
+├── references/
+│   ├── newtonian-spaceflight.md               # 6-DoF dynamics, thruster allocation, C³ roll & causal evasion
+│   ├── ballistics-and-ordnance.md             # Launch physics, dynamic muzzle clipping & impact causality
+│   ├── zerog-vfx-and-acoustics.md             # Zero-G OpenVDB, fracture inertia, vacuum acoustics, AgX color
+│   └── blender-physics-and-rigging-qa.md      # Blender 5.x caching, symmetry sealing, BVHTree QA & pre-roll
+└── scripts/
+    ├── thruster_solver.py                     # Zero-dependency 6-DoF Newtonian thruster allocation solver
+    ├── audit_newton_physics.py                # Standalone JSON / Blender .blend hard-gate auditor
+    └── test_audit_newton_physics.py           # 18 positive/negative unit tests (including headless Blender)
+```
+
+## Quick Start
+
+```bash
+# 1. Run all 18 unit tests (zero external dependencies; auto-runs Blender .blend tests if Blender 5.x is installed)
+python scripts/test_audit_newton_physics.py
+
+# 2. Solve 6-DoF rigid-body thruster allocation commands
+python scripts/thruster_solver.py --input flight_pose.json --json-out thruster_alloc.json
+
+# 3. Audit standalone physics telemetry JSON
+python scripts/audit_newton_physics.py --input physics_telemetry.json --json-out physics_audit_report.json
+
+# 4. Audit a Blender .blend scene headlessly (pass your local Blender executable via --blender-exe)
+python scripts/audit_newton_physics.py \
+  --blend shot.blend \
+  --config scene_audit_config.json \
+  --blender-exe "/path/to/blender" \
+  --json-out physics_audit_report.json
+```
