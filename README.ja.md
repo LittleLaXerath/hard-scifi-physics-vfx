@@ -18,7 +18,7 @@
   <img src="https://img.shields.io/badge/Blender-5.x%20Compatible-ea580c?style=flat-square" alt="Blender 5.x">
   <img src="https://img.shields.io/badge/Physics%20Gate-Hard%20Blocking-dc2626?style=flat-square" alt="Hard Blocking Gate">
   <img src="https://img.shields.io/badge/Aerospace%20Ref-Optional%20Sanity--Check-7c3aed?style=flat-square" alt="Optional Aerospace Reference">
-  <img src="https://img.shields.io/badge/Unit%20Tests-18%20Passed-16a34a?style=flat-square" alt="18 Unit Tests Passed">
+  <img src="https://img.shields.io/badge/Unit%20Tests-23%20Passed-16a34a?style=flat-square" alt="23 Unit Tests Passed">
 </p>
 
 </div>
@@ -49,7 +49,8 @@
    - **砲口動的クリッピング**：$s_{\text{tail}} = \max(0, s_{\text{front}} - L_{\text{streak}})$ により、長い曳光弾やマズルフラッシュが自機胴体・エンジン後方へ突き抜ける現象を完全防止；
    - **早発爆発ゼロの因果律**：すべての爆発・閃光・OpenVDB プルーム・装甲破口について `fx_first_frame >= impact_frame` を強制。
 4. **レンダリング前ハードゲート物理監査（[`scripts/audit_newton_physics.py`](./scripts/audit_newton_physics.py)）**
-   - ハード閾値違反が1件でもあれば終了コード `1` でレンダリングを自動ブロック。スタンドアロン JSON テレメトリと Blender 5.x ヘッドレス `.blend` 実シーン監査（`BVHTree` 着弾誤差・クリアランス・対称封合・Zero-G 流体ドメイン）の2モードに対応。
+   - **Fail-Closed 設計**：閾値違反・空監査（`total_checks_executed == 0`）・スキーマ不一致・`NaN/Inf` 非有限値・チャネル欠落・範囲外推力 `u ∉ [0,1]`・エフェクト時刻矛盾のいずれかがあれば終了コード `1` でレンダリングを遮断し、レポートの `coverage` に実監査項目を明示。
+   - スタンドアロン JSON と Blender 5.x ヘッドレス `.blend` 実シーン監査（辺対辺の厳密クリアランス・閉空間内包貫通検知・`BVHTree` 着弾誤差・両面対称性・Zero-G 流体ドメイン実在確認）に対応。
 5. **機械力学・航空宇宙物理サニティチェック集（[`references/engineering-dynamics-and-aerospace-reference.md`](./references/engineering-dynamics-and-aerospace-reference.md)）**
    - **任意の参考資料（レンダリング遮断なし）**。高比推力核融合エンジンや人工重力などの自由なSF表現を制限せず、剛体慣性・回転系コリオリ力・非弾性衝突・二面動つりあいと歯車比・軌道力学・真空プルーム・再突入空力加熱・放射熱平衡・定常旋回・空力弾性フラッターの公式を用いて意図しない物理破綻を素早く補正できます。
 
@@ -99,7 +100,7 @@ hard-scifi-physics-vfx/
 └── scripts/
     ├── thruster_solver.py                               # ゼロ依存 6-DoF 剛体ニュートン推力配分ソルバー
     ├── audit_newton_physics.py                          # JSON / Blender .blend 対応ハードゲート物理監査
-    └── test_audit_newton_physics.py                     # 正・負18項目のユニットテスト（ヘッドレス Blender 含む）
+    └── test_audit_newton_physics.py                     # 正・負23項目のユニットテスト（ヘッドレス Blender＆敵対的回帰テスト含む）
 ```
 
 ---
@@ -112,19 +113,21 @@ hard-scifi-physics-vfx/
 ### CLI スタンドアロン実行
 
 ```bash
-# 1. 全18項目のユニットテストを実行（外部依存ゼロ；Blender 5.x 導入環境では .blend 実機監査も自動実行）
-python scripts/test_audit_newton_physics.py
+set -euo pipefail
 
-# 2. 6-DoF 剛体推力配分コマンドを計算
-python scripts/thruster_solver.py --input flight_pose.json --json-out thruster_alloc.json
+# 1. 全23項目のユニットテストを実行（外部依存ゼロ；Blender 5.x 導入環境では .blend 実機＆敵対的回帰監査も自動実行）
+python scripts/test_audit_newton_physics.py -v
 
-# 3. JSON テレメトリの単体ハードゲート監査
-python scripts/audit_newton_physics.py --input physics_telemetry.json --json-out physics_audit_report.json
+# 2. 6-DoF 剛体推力配分コマンドを計算（段階別の独立出力先）
+python scripts/thruster_solver.py --input flight_pose.json --json-out 01_thruster_alloc.json
 
-# 4. Blender ヘッドレス .blend シーン実機監査（--blender-exe にローカルの Blender パスを指定）
+# 3. JSON テレメトリの単体ハードゲート監査（前段階のレポートを上書きしない独立パス）
+python scripts/audit_newton_physics.py --input physics_telemetry.json --json-out 02_telemetry_audit.json
+
+# 4. Blender ヘッドレス .blend シーン実機監査（独立パス；--blender-exe にローカルの Blender を指定）
 python scripts/audit_newton_physics.py \
   --blend shot.blend \
   --config scene_audit_config.json \
   --blender-exe "/path/to/blender" \
-  --json-out physics_audit_report.json
+  --json-out 03_scene_audit.json
 ```

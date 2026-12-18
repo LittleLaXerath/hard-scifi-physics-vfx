@@ -963,5 +963,269 @@ make_scene(out_dir / "clip_bad.blend", bad_clip=True)
             self.assertIn("MUZZLE_BACK_PENETRATION", {v["code"] for v in bad_rep["violations"]})
 
 
+class TestAdversarialFailClosedHardening(unittest.TestCase):
+    def test_fail_closed_empty_and_raw_solver_output_rejected(self):
+        # 1) Empty telemetry must FAIL (never silent PASS)
+        rep_empty = anp.run_audit({})
+        self.assertEqual(rep_empty["status"], "FAIL")
+        self.assertIn("EMPTY_AUDIT_SCOPE", {v["code"] for v in rep_empty["violations"]})
+        self.assertEqual(rep_empty["coverage"]["total_checks_executed"], 0)
+
+        # 2) Raw thruster_solver.py output piped directly into auditor must FAIL with schema error
+        solved = ts.solve_trajectory_thrusters(
+            [[0.0, float(i * i), 0.0] for i in range(5)],
+            [[1.0, 0.0, 0.0, 0.0] for _ in range(5)],
+            1.0,
+            [1.0, 1.0, 1.0],
+            [ts.ThrusterSpec("prop", (0.0, 0.0, 0.0), (0.0, 1.0, 0.0), 1.0, kind="main")],
+            fps=1.0,
+        )
+        self.assertGreater(solved["summary"]["max_wrench_residual_rel"], 0.4)
+        rep_raw = anp.run_audit(solved)
+        self.assertEqual(rep_raw["status"], "FAIL")
+        self.assertIn("UNSUPPORTED_INPUT_SCHEMA", {v["code"] for v in rep_raw["violations"]})
+
+    def test_slowmo_time_s_kinematics_jerk_and_nan_telemetry(self):
+        # Constant 120 m/s^2 (~12.24 G) over non-uniform slow-motion time_s while fps=24
+        times = [0.0, 0.01, 0.021, 0.031, 0.042]
+        positions = [[0.0, 0.5 * 120.0 * t * t, 0.0] for t in times]
+        quats = [[1.0, 0.0, 0.0, 0.0] for _ in times]
+        thrusters = [ts.ThrusterSpec("prop", (0.0, 0.0, 0.0), (0.0, 1.0, 0.0), 200.0, kind="main")]
+        solved = ts.solve_trajectory_thrusters(positions, quats, 1.0, [1.0, 1.0, 1.0], thrusters, times_s=times, fps=24.0)
+        data = {
+            "meta": {"fps": 24.0},
+            "crafts": [{
+                "name": "SlowMoFighter",
+                "class": "fighter",
+                "mass_kg": 1.0,
+                "inertia_kgm2": [1.0, 1.0, 1.0],
+                "thrusters": solved["thrusters"],
+                "frames": solved["frames"],
+            }],
+        }
+        rep = anp.run_audit(data)
+        self.assertEqual(rep["status"], "FAIL")
+        self.assertAlmostEqual(rep["crafts"]["SlowMoFighter"]["max_g"], 120.0 / anp.G_STD, places=2)
+        self.assertIn("MAX_G_EXCEEDED", {v["code"] for v in rep["violations"]})
+
+        # Non-finite coordinates ("NaN") must FAIL instead of silently yielding 0 G PASS
+        nan_data = {
+            "crafts": [{
+                "name": "NaNCraft",
+                "frames": [{"frame": i, "pos": [0.0, 0.0, "NaN"]} for i in range(5)],
+            }],
+        }
+        rep_nan = anp.run_audit(nan_data)
+        self.assertEqual(rep_nan["status"], "FAIL")
+        self.assertIn("NON_FINITE_TELEMETRY", {v["code"] for v in rep_nan["violations"]})
+
+    def test_thruster_oob_empty_u_and_duplicate_names_rejected(self):
+        # 1) Duplicate thruster names rejected in solver & auditor
+        dup_specs = [
+            {"name": "prop", "pos_m": [0, 0, 0], "thrust_dir": [0, 1, 0], "max_force_n": 0.5, "kind": "main"},
+            {"name": "prop", "pos_m": [0, 0, 0], "thrust_dir": [0, 1, 0], "max_force_n": 1.0, "kind": "main"},
+        ]
+        with self.assertRaises(ValueError):
+            ts.parse_thrusters(dup_specs)
+
+        # 2) Out-of-bounds u=2.0 (200% thrust) rejected even when A*u == F_req
+        times = [0.0, 1.0, 2.0, 3.0, 4.0]
+        frames_oob = [
+            {
+                "frame": i + 1,
+                "time_s": t,
+                "pos": [0.0, t * t, 0.0],
+                "quat_wxyz": [1.0, 0.0, 0.0, 0.0],
+                "thruster_u": {"prop": 2.0},
+            }
+            for i, t in enumerate(times)
+        ]
+        rep_oob = anp.run_audit({
+            "meta": {"fps": 1.0},
+            "crafts": [{
+                "name": "OOBCraft",
+                "mass_kg": 1.0,
+                "inertia_kgm2": [1.0, 1.0, 1.0],
+                "thrusters": [dup_specs[1]],
+                "frames": frames_oob,
+            }],
+        })
+        self.assertEqual(rep_oob["status"], "FAIL")
+        self.assertIn("THRUSTER_COMMAND_OUT_OF_BOUNDS", {v["code"] for v in rep_oob["violations"]})
+
+        # 3) Empty thruster_u {} must FAIL (no silent residual=0 fallback)
+        frames_empty_u = [dict(fr, thruster_u={}) for fr in frames_oob]
+        rep_empty_u = anp.run_audit({
+            "meta": {"fps": 1.0},
+            "crafts": [{
+                "name": "EmptyUCraft",
+                "mass_kg": 1.0,
+                "inertia_kgm2": [1.0, 1.0, 1.0],
+                "thrusters": [dup_specs[1]],
+                "frames": frames_empty_u,
+            }],
+        })
+        self.assertEqual(rep_empty_u["status"], "FAIL")
+        codes = {v["code"] for v in rep_empty_u["violations"]}
+        self.assertIn("MISSING_THRUSTER_COMMANDS", codes)
+        self.assertIn("THRUSTER_RESIDUAL_EXCEEDED", codes)
+
+    def test_fx_timing_conflicts_and_linked_impact_override_blocked(self):
+        # 1) Linked event trying to undercut projectile impact_frame=30 with impact_frame=10
+        rep_evt = anp.run_audit({
+            "ordnance": [{"id": "A", "impact_frame": 30, "explosion_triggered": True}],
+            "impact_events": [{"name": "fx", "projectile_id": "A", "frame": 10, "impact_frame": 10}],
+        })
+        self.assertEqual(rep_evt["status"], "FAIL")
+        codes_evt = {v["code"] for v in rep_evt["violations"]}
+        self.assertIn("IMPACT_FRAME_CONFLICT", codes_evt)
+        self.assertIn("PREMATURE_DETONATION", codes_evt)
+
+        # 2) fx_first_frame=30 hiding earlier frame 2 in fx_frames=[2, 30]
+        rep_fx = anp.run_audit({
+            "ordnance": [{
+                "id": "A",
+                "impact_frame": 30,
+                "explosion_triggered": True,
+                "fx_first_frame": 30,
+                "fx_frames": [2, 30],
+            }],
+        })
+        self.assertEqual(rep_fx["status"], "FAIL")
+        codes_fx = {v["code"] for v in rep_fx["violations"]}
+        self.assertIn("FX_TIMING_CONFLICT", codes_fx)
+        self.assertIn("PREMATURE_DETONATION", codes_fx)
+
+    def test_blender_exact_clearance_containment_thresholds_symmetry_fluid_and_missing_props(self):
+        if not anp.DEFAULT_BLENDER_EXE.exists():
+            self.skipTest("Blender executable not present on host")
+        script = SCRIPT_DIR / "audit_newton_physics.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            blend_path = tmp_dir / "geom_adversarial.blend"
+            build_py = tmp_dir / "make_geom.py"
+            build_py.write_text(
+                """
+import bpy, bmesh, sys
+from pathlib import Path
+
+out_path = Path(sys.argv[sys.argv.index("--") + 1])
+bpy.ops.wm.read_factory_settings(use_empty=True)
+sc = bpy.context.scene
+sc.render.fps = 24
+sc.frame_start = 1
+sc.frame_end = 5
+
+# 1) Orthogonal skew bars: 10m long, 0.2m thick, centers 0.3m apart -> exact edge-to-edge clearance = 0.1m
+bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, 0.0))
+bx = bpy.context.active_object
+bx.name = "BarX"
+bx.scale = (10.0, 0.2, 0.2)
+bpy.ops.object.transform_apply(scale=True)
+
+bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, 0.3))
+by = bpy.context.active_object
+by.name = "BarY"
+by.scale = (0.2, 10.0, 0.2)
+bpy.ops.object.transform_apply(scale=True)
+
+# 2) Full containment: Small (1m cube) completely inside Large (6m cube) centered at (20, 0, 0)
+bpy.ops.mesh.primitive_cube_add(size=6.0, location=(20.0, 0.0, 0.0))
+large = bpy.context.active_object
+large.name = "Large"
+
+bpy.ops.mesh.primitive_cube_add(size=1.0, location=(20.0, 0.0, 0.0))
+small = bpy.context.active_object
+small.name = "Small"
+
+# 3) One-sided half mesh (+X only) for symmetry failure test
+me = bpy.data.meshes.new("HalfMesh")
+bm = bmesh.new()
+bmesh.ops.create_cube(bm, size=1.0)
+for v in bm.verts:
+    v.co.x += 2.0
+bm.to_mesh(me)
+bm.free()
+half_obj = bpy.data.objects.new("Half", me)
+sc.collection.objects.link(half_obj)
+
+# 4) Animated craft missing configured thruster custom property
+bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, 0.0))
+mv = bpy.context.active_object
+mv.name = "Move"
+for f in range(1, 6):
+    mv.location = (0.0, float((f - 1) ** 2), 0.0)
+    mv.keyframe_insert(data_path="location", frame=f)
+
+bpy.ops.wm.save_as_mainfile(filepath=str(out_path))
+""",
+                encoding="utf-8",
+            )
+            mk = subprocess.run(
+                [
+                    str(anp.DEFAULT_BLENDER_EXE),
+                    "--background", "--factory-startup", "--disable-autoexec", "--python-exit-code", "1",
+                    "--python", str(build_py), "--", str(blend_path),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(mk.returncode, 0, msg=mk.stdout + mk.stderr)
+
+            def run_cfg(name: str, cfg_obj):
+                out_p = tmp_dir / f"{name}.report.json"
+                cmd = [sys.executable, str(script), "--blend", str(blend_path), "--json-out", str(out_p)]
+                if cfg_obj is not None:
+                    cp = tmp_dir / f"{name}.cfg.json"
+                    cp.write_text(json.dumps(cfg_obj), encoding="utf-8")
+                    cmd += ["--config", str(cp)]
+                proc = subprocess.run(cmd, capture_output=True, text=True)
+                rep = json.loads(out_p.read_text(encoding="utf-8"))
+                return proc.returncode, rep
+
+            # A) No config -> FAIL EMPTY_AUDIT_SCOPE
+            rc, rep = run_cfg("noconfig", None)
+            self.assertNotEqual(rc, 0)
+            self.assertIn("EMPTY_AUDIT_SCOPE", {v["code"] for v in rep["violations"]})
+
+            # B) Orthogonal skew bars -> exact 0.1m clearance < 0.5m -> FAIL
+            rc, rep = run_cfg("crossbar", {"clearance_pairs": [{"a": "BarX", "b": "BarY", "required_m": 0.5}]})
+            self.assertNotEqual(rc, 0)
+            self.assertAlmostEqual(rep["environment"]["min_clearance_seen_m"], 0.1, places=3)
+            self.assertIn("CLEARANCE_PENETRATION", {v["code"] for v in rep["violations"]})
+
+            # C) Complete containment -> FAIL with contained=True
+            rc, rep = run_cfg("contain", {"clearance_pairs": [{"a": "Small", "b": "Large", "required_m": 0.5}]})
+            self.assertNotEqual(rc, 0)
+            self.assertEqual(rep["environment"]["min_clearance_seen_m"], 0.0)
+            self.assertIn("CLEARANCE_PENETRATION", {v["code"] for v in rep["violations"]})
+
+            # D) Global thresholds.min_clearance_m=15 applies to 14.5m pair when pair omits required_m
+            rc, rep = run_cfg("global_thr", {"thresholds": {"min_clearance_m": 15.0}, "clearance_pairs": [{"a": "BarX", "b": "Small"}]})
+            self.assertNotEqual(rc, 0)
+            self.assertAlmostEqual(rep["environment"]["min_clearance_seen_m"], 14.5, places=3)
+            self.assertIn("CLEARANCE_PENETRATION", {v["code"] for v in rep["violations"]})
+
+            # E) One-sided mesh symmetry + non-domain fluid object -> both FAIL
+            rc, rep = run_cfg("sym_fluid", {"symmetry_objects": [{"name": "Half", "tolerance_m": 0.1}], "fluid_domains": ["BarY"]})
+            self.assertNotEqual(rc, 0)
+            codes_sf = {v["code"] for v in rep["violations"]}
+            self.assertIn("ASYMMETRIC_HULL_GAP", codes_sf)
+            self.assertIn("MISSING_FLUID_DOMAIN_MODIFIER", codes_sf)
+
+            # F) Missing Blender custom thruster property -> FAIL
+            rc, rep = run_cfg("missing_prop", {
+                "crafts": [{
+                    "name": "Move",
+                    "mass_kg": 1.0,
+                    "inertia_kgm2": [1.0, 1.0, 1.0],
+                    "thrusters": [{"name": "prop", "pos_m": [0, 0, 0], "thrust_dir": [0, 1, 0], "max_force_n": 100.0, "kind": "main"}],
+                    "thruster_props": {"prop": "MissingChannel"},
+                }]
+            })
+            self.assertNotEqual(rc, 0)
+            self.assertIn("MISSING_THRUSTER_CHANNELS", {v["code"] for v in rep["violations"]})
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

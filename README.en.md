@@ -18,7 +18,7 @@
   <img src="https://img.shields.io/badge/Blender-5.x%20Compatible-ea580c?style=flat-square" alt="Blender 5.x">
   <img src="https://img.shields.io/badge/Physics%20Gate-Hard%20Blocking-dc2626?style=flat-square" alt="Hard Blocking Gate">
   <img src="https://img.shields.io/badge/Aerospace%20Ref-Optional%20Sanity--Check-7c3aed?style=flat-square" alt="Optional Aerospace Reference">
-  <img src="https://img.shields.io/badge/Unit%20Tests-18%20Passed-16a34a?style=flat-square" alt="18 Unit Tests Passed">
+  <img src="https://img.shields.io/badge/Unit%20Tests-23%20Passed-16a34a?style=flat-square" alt="23 Unit Tests Passed">
 </p>
 
 </div>
@@ -49,7 +49,8 @@ It distills real production lessons into a **6-DoF rigid-body thruster allocatio
    - **Muzzle Dynamic Clipping**: clamps tracer streaks to $s_{\text{tail}} = \max(0, s_{\text{front}} - L_{\text{streak}})$ and checks local axial bounds so streaks and muzzle flashes never pierce backward through the fuselage or engines.
    - **Zero Premature Detonation Causality**: enforces `fx_first_frame >= impact_frame` across every fireball, flash, OpenVDB plume, and hull breach, banning early detonations and unattributed ghost sparks.
 4. **Pre-Render Hard-Gate Physics Auditor ([`scripts/audit_newton_physics.py`](./scripts/audit_newton_physics.py))**
-   - Exits with non-zero status (`1`) to block rendering whenever any hard physics threshold fails; runs standalone on telemetry JSON or directly inside headless Blender 5.x on `.blend` scenes (`BVHTree` armor impacts, clearances, hull symmetry, and Zero-G fluid domains).
+   - **Fail-Closed Blocking Gate**: exits non-zero (`1`) on any threshold violation, empty audit (`total_checks_executed == 0`), invalid schema (e.g., raw solver output), non-finite `NaN/Inf` values, missing channels, out-of-bounds thrust `u ∉ [0,1]`, or conflicting FX timestamps, and emits explicit per-domain `coverage` metrics.
+   - Runs standalone on telemetry JSON or headlessly inside Blender 5.x on `.blend` scenes (exact edge-to-edge clearance, closed-solid containment detection, `BVHTree` armor impacts, bidirectional hull symmetry, and Zero-G fluid domain verification).
 5. **Optional Engineering Dynamics & Aerospace Sanity-Check Reference ([`references/engineering-dynamics-and-aerospace-reference.md`](./references/engineering-dynamics-and-aerospace-reference.md))**
    - **Explicitly optional (not a hard blocking gate)** so creative sci-fi tech remains unconstrained while catching accidental physics absurdities across rigid-body inertia, rotating-frame Coriolis forces, inelastic impacts, two-plane dynamic balancing & gear trains, astrodynamics, vacuum nozzle plumes, re-entry heating, radiative thermal balance, atmospheric turns, and aeroelastic flutter.
 
@@ -99,7 +100,7 @@ hard-scifi-physics-vfx/
 └── scripts/
     ├── thruster_solver.py                               # Zero-dependency 6-DoF Newtonian thruster allocation solver
     ├── audit_newton_physics.py                          # Standalone JSON / Blender .blend hard-gate auditor
-    └── test_audit_newton_physics.py                     # 18 positive/negative unit tests (including headless Blender)
+    └── test_audit_newton_physics.py                     # 23 positive/negative unit tests (including headless Blender & adversarial regression)
 ```
 
 ---
@@ -112,19 +113,21 @@ Clone or symlink this repository into your agent's `skills/hard-scifi-physics-vf
 ### Standalone CLI Usage
 
 ```bash
-# 1. Run all 18 unit tests (zero external dependencies; auto-runs Blender .blend tests if Blender 5.x is installed)
-python scripts/test_audit_newton_physics.py
+set -euo pipefail
 
-# 2. Solve 6-DoF rigid-body thruster allocation commands
-python scripts/thruster_solver.py --input flight_pose.json --json-out thruster_alloc.json
+# 1. Run all 23 unit tests (zero external dependencies; auto-runs Blender .blend & adversarial tests if Blender 5.x is installed)
+python scripts/test_audit_newton_physics.py -v
 
-# 3. Audit standalone physics telemetry JSON
-python scripts/audit_newton_physics.py --input physics_telemetry.json --json-out physics_audit_report.json
+# 2. Solve 6-DoF rigid-body thruster allocation commands (separate stage output)
+python scripts/thruster_solver.py --input flight_pose.json --json-out 01_thruster_alloc.json
 
-# 4. Audit a Blender .blend scene headlessly (pass your local Blender executable via --blender-exe)
+# 3. Audit standalone physics telemetry JSON (distinct report file; never overwrite prior stage)
+python scripts/audit_newton_physics.py --input physics_telemetry.json --json-out 02_telemetry_audit.json
+
+# 4. Audit a Blender .blend scene headlessly (distinct report file; pass local Blender via --blender-exe)
 python scripts/audit_newton_physics.py \
   --blend shot.blend \
   --config scene_audit_config.json \
   --blender-exe "/path/to/blender" \
-  --json-out physics_audit_report.json
+  --json-out 03_scene_audit.json
 ```

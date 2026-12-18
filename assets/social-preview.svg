@@ -57,7 +57,7 @@
       <text x="324" y="30" text-anchor="middle" fill="#F6D392" font-family="'JetBrains Mono', Consolas, monospace" font-size="19" font-weight="700">7 HARD GATES</text>
 
       <rect x="450" y="0" width="216" height="46" rx="4" fill="#0E1A2B" stroke="#5E9CB8" stroke-width="1.5" />
-      <text x="558" y="30" text-anchor="middle" fill="#5E9CB8" font-family="'JetBrains Mono', Consolas, monospace" font-size="19" font-weight="700">18/18 TESTS OK</text>
+      <text x="558" y="30" text-anchor="middle" fill="#5E9CB8" font-family="'JetBrains Mono', Consolas, monospace" font-size="19" font-weight="700">23/23 TESTS OK</text>
     </g>
   </g>
 </svg>

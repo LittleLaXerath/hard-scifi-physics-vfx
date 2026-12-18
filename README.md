@@ -18,7 +18,7 @@
   <img src="https://img.shields.io/badge/Blender-5.x%20Compatible-ea580c?style=flat-square" alt="Blender 5.x">
   <img src="https://img.shields.io/badge/Physics%20Gate-Hard%20Blocking-dc2626?style=flat-square" alt="Hard Blocking Gate">
   <img src="https://img.shields.io/badge/Aerospace%20Ref-Optional%20Sanity--Check-7c3aed?style=flat-square" alt="Optional Aerospace Reference">
-  <img src="https://img.shields.io/badge/Unit%20Tests-18%20Passed-16a34a?style=flat-square" alt="18 Unit Tests Passed">
+  <img src="https://img.shields.io/badge/Unit%20Tests-23%20Passed-16a34a?style=flat-square" alt="23 Unit Tests Passed">
 </p>
 
 </div>
@@ -49,7 +49,8 @@
    - **炮口动态裁剪零后穿红线**：$s_{\text{tail}} = \max(0, s_{\text{front}} - L_{\text{streak}})$，严禁曳光与枪口火光后穿机身或引擎；
    - **全片零提前爆炸因果律**：所有爆炸火球、闪光、VDB、破口必须满足 `fx_first_frame >= impact_frame`，严禁未命中抢跑起爆与幽灵火花。
 4. **渲染前硬拦截物理审计（[`scripts/audit_newton_physics.py`](./scripts/audit_newton_physics.py)）**
-   - 任一硬红线不通过直接返回非零退出码 `1` 阻断渲染；支持独立遥测 JSON 与 Blender 5.x 后台 `.blend` 实景（`BVHTree` 命中/穿模/对称封合/Zero-G 流体域）双模式。
+   - **Fail-Closed 门禁**：任一硬红线不通过、输入结构错误、空审计（`total_checks_executed == 0`）、非有限数（`NaN/Inf`）、通道缺失、推力指令越界 `[0,1]` 或特效时序冲突，均直接返回非零退出码 `1` 阻断渲染，并在报告 `coverage` 字段明示已覆盖审计域。
+   - 支持独立遥测 JSON 与 Blender 5.x 后台 `.blend` 实景（精确边对边净空、封闭体完全包含穿模、`BVHTree` 命中、双向对称封合、Zero-G 流体域）双模式。
 5. **工程动力学与空天物理可选纠错参考（[`references/engineering-dynamics-and-aerospace-reference.md`](./references/engineering-dynamics-and-aerospace-reference.md)）**
    - **非强制硬门禁**，不限制高比冲聚变引擎或人工重力等合理科幻设定；集中汇总刚体惯量、旋转系科里奥利力、非弹性碰撞、双面动平衡与齿轮比、轨道力学、火箭羽流、再入加热、真空辐射散热、大气协调盘旋与气动弹性颤振公式，用于快速发现并纠正无意引入的荒谬物理错误。
 
@@ -99,7 +100,7 @@ hard-scifi-physics-vfx/
 └── scripts/
     ├── thruster_solver.py                               # 零依赖 6-DoF 刚体牛顿推力分配求解器
     ├── audit_newton_physics.py                          # 独立 JSON / Blender .blend 硬拦截审计脚本
-    └── test_audit_newton_physics.py                     # 18 项正/反单元测试（含 Blender 后台实景测试）
+    └── test_audit_newton_physics.py                     # 23 项正/反单元测试（含 Blender 后台实景与对抗回归测试）
 ```
 
 ---
@@ -112,19 +113,21 @@ hard-scifi-physics-vfx/
 ### 命令行独立运行
 
 ```bash
-# 1. 运行全部 18 项单元测试（零外部依赖；若本机安装 Blender 5.x 会自动加测 .blend 实景审计）
-python scripts/test_audit_newton_physics.py
+set -euo pipefail
 
-# 2. 求解 6-DoF 刚体推力分配指令
-python scripts/thruster_solver.py --input flight_pose.json --json-out thruster_alloc.json
+# 1. 运行全部 23 项单元测试（零外部依赖；若本机安装 Blender 5.x 会自动加测 .blend 实景与对抗回归审计）
+python scripts/test_audit_newton_physics.py -v
 
-# 3. 独立 JSON 遥测硬拦截审计
-python scripts/audit_newton_physics.py --input physics_telemetry.json --json-out physics_audit_report.json
+# 2. 求解 6-DoF 刚体推力分配指令（独立输出路径）
+python scripts/thruster_solver.py --input flight_pose.json --json-out 01_thruster_alloc.json
 
-# 4. Blender 后台 .blend 场景实景审计（通过 --blender-exe 指定本机 Blender 可执行路径）
+# 3. 独立 JSON 遥测硬拦截审计（独立报告路径，严禁覆盖其他阶段报告）
+python scripts/audit_newton_physics.py --input physics_telemetry.json --json-out 02_telemetry_audit.json
+
+# 4. Blender 后台 .blend 场景实景审计（独立报告路径；通过 --blender-exe 指定本机 Blender 路径）
 python scripts/audit_newton_physics.py \
   --blend shot.blend \
   --config scene_audit_config.json \
   --blender-exe "/path/to/blender" \
-  --json-out physics_audit_report.json
+  --json-out 03_scene_audit.json
 ```

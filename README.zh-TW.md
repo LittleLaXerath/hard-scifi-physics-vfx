@@ -18,7 +18,7 @@
   <img src="https://img.shields.io/badge/Blender-5.x%20Compatible-ea580c?style=flat-square" alt="Blender 5.x">
   <img src="https://img.shields.io/badge/Physics%20Gate-Hard%20Blocking-dc2626?style=flat-square" alt="Hard Blocking Gate">
   <img src="https://img.shields.io/badge/Aerospace%20Ref-Optional%20Sanity--Check-7c3aed?style=flat-square" alt="Optional Aerospace Reference">
-  <img src="https://img.shields.io/badge/Unit%20Tests-18%20Passed-16a34a?style=flat-square" alt="18 Unit Tests Passed">
+  <img src="https://img.shields.io/badge/Unit%20Tests-23%20Passed-16a34a?style=flat-square" alt="23 Unit Tests Passed">
 </p>
 
 </div>
@@ -49,7 +49,8 @@
    - **砲口動態裁剪零後穿紅線**：$s_{\text{tail}} = \max(0, s_{\text{front}} - L_{\text{streak}})$，嚴禁曳光與槍口火光倒穿機身或引擎後方；
    - **全片零提前爆炸因果律**：所有爆炸火球、閃光、OpenVDB 煙羽與裝甲破口皆須滿足 `fx_first_frame >= impact_frame`，嚴禁未命中搶跑起爆與幽靈火花。
 4. **算圖前硬攔截物理稽核（[`scripts/audit_newton_physics.py`](./scripts/audit_newton_physics.py)）**
-   - 任一硬紅線未通過即回傳非零退出碼 `1` 自動阻斷算圖；支援獨立遙測 JSON 與 Blender 5.x 背景 `.blend` 實景（`BVHTree` 命中／穿模／對稱封合／Zero-G 流體域）雙模式。
+   - **Fail-Closed 門禁**：任一硬紅線未通過、輸入格式錯誤、空稽核（`total_checks_executed == 0`）、非有限數（`NaN/Inf`）、通道缺失、推力指令越界 `[0,1]` 或特效時序衝突，均回傳非零退出碼 `1` 阻斷算圖，並於報告 `coverage` 欄位詳列覆蓋範圍。
+   - 支援獨立遙測 JSON 與 Blender 5.x 背景 `.blend` 實景（精確邊對邊淨空、封閉體完全包含穿模、`BVHTree` 命中、雙向對稱封合、Zero-G 流體域）雙模式。
 5. **工程動力學與空天物理可選糾錯參考（[`references/engineering-dynamics-and-aerospace-reference.md`](./references/engineering-dynamics-and-aerospace-reference.md)）**
    - **非強制硬門禁**，不限制高比衝核融合引擎或人工重力等合理科幻設定；彙整剛體慣量、旋轉系科氏力、非彈性碰撞、雙面動平衡與齒輪比、軌道力學、火箭羽流、再入加熱、真空輻射散熱、大氣協調盤旋與氣動彈性顫振公式，用於快速發現並修正無意引入的荒謬物理穿幫。
 
@@ -99,7 +100,7 @@ hard-scifi-physics-vfx/
 └── scripts/
     ├── thruster_solver.py                               # 零相依 6-DoF 剛體牛頓推力分配求解器
     ├── audit_newton_physics.py                          # 獨立 JSON / Blender .blend 硬攔截稽核腳本
-    └── test_audit_newton_physics.py                     # 18 項正／反單元測試（含 Blender 背景實景測試）
+    └── test_audit_newton_physics.py                     # 23 項正／反單元測試（含 Blender 背景實景與對抗回歸測試）
 ```
 
 ---
@@ -112,19 +113,21 @@ hard-scifi-physics-vfx/
 ### 命令列獨立執行
 
 ```bash
-# 1. 執行全部 18 項單元測試（零外部相依；若本機安裝 Blender 5.x 會自動加測 .blend 實景稽核）
-python scripts/test_audit_newton_physics.py
+set -euo pipefail
 
-# 2. 求解 6-DoF 剛體推力分配指令
-python scripts/thruster_solver.py --input flight_pose.json --json-out thruster_alloc.json
+# 1. 執行全部 23 項單元測試（零外部相依；若本機安裝 Blender 5.x 會自動加測 .blend 實景與對抗回歸稽核）
+python scripts/test_audit_newton_physics.py -v
 
-# 3. 獨立 JSON 遙測硬攔截稽核
-python scripts/audit_newton_physics.py --input physics_telemetry.json --json-out physics_audit_report.json
+# 2. 求解 6-DoF 剛體推力分配指令（獨立輸出路徑）
+python scripts/thruster_solver.py --input flight_pose.json --json-out 01_thruster_alloc.json
 
-# 4. Blender 背景 .blend 場景實景稽核（以 --blender-exe 指定本機 Blender 執行檔路徑）
+# 3. 獨立 JSON 遙測硬攔截稽核（獨立報告路徑，嚴禁覆蓋前序階段報告）
+python scripts/audit_newton_physics.py --input physics_telemetry.json --json-out 02_telemetry_audit.json
+
+# 4. Blender 背景 .blend 場景實景稽核（獨立報告路徑；以 --blender-exe 指定本機 Blender 路徑）
 python scripts/audit_newton_physics.py \
   --blend shot.blend \
   --config scene_audit_config.json \
   --blender-exe "/path/to/blender" \
-  --json-out physics_audit_report.json
+  --json-out 03_scene_audit.json
 ```

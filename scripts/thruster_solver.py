@@ -37,10 +37,18 @@ class ThrusterSpec:
     weight: float = 1.0
 
     def __post_init__(self) -> None:
+        if not str(self.name).strip():
+            raise ValueError("Thruster name cannot be empty or whitespace.")
         if self.kind not in VALID_THRUSTER_KINDS:
             raise ValueError(f"Thruster '{self.name}' invalid kind '{self.kind}'; expected one of {VALID_THRUSTER_KINDS}.")
-        if self.max_force_n <= 0.0:
-            raise ValueError(f"Thruster '{self.name}' max_force_n must be > 0, got {self.max_force_n}.")
+        if not math.isfinite(self.max_force_n) or self.max_force_n <= 0.0:
+            raise ValueError(f"Thruster '{self.name}' max_force_n must be finite and > 0, got {self.max_force_n}.")
+        if not math.isfinite(self.weight) or self.weight <= 0.0:
+            raise ValueError(f"Thruster '{self.name}' weight must be finite and > 0, got {self.weight}.")
+        if not all(math.isfinite(c) for c in self.pos_m):
+            raise ValueError(f"Thruster '{self.name}' pos_m must be finite, got {self.pos_m}.")
+        if not all(math.isfinite(c) for c in self.thrust_dir):
+            raise ValueError(f"Thruster '{self.name}' thrust_dir must be finite, got {self.thrust_dir}.")
         n = _v_norm(self.thrust_dir)
         if n < 1e-9:
             raise ValueError(f"Thruster '{self.name}' thrust_dir cannot be zero.")
@@ -230,22 +238,25 @@ def fly_by_wire_fighter_preset(
 
 def parse_thrusters(raw_list: Iterable[Any]) -> List[ThrusterSpec]:
     out: List[ThrusterSpec] = []
+    seen_names: set[str] = set()
     for item in raw_list:
         if isinstance(item, ThrusterSpec):
-            out.append(item)
+            sp = item
         elif isinstance(item, dict):
-            out.append(
-                ThrusterSpec(
-                    name=str(item["name"]),
-                    pos_m=(float(item["pos_m"][0]), float(item["pos_m"][1]), float(item["pos_m"][2])),
-                    thrust_dir=(float(item["thrust_dir"][0]), float(item["thrust_dir"][1]), float(item["thrust_dir"][2])),
-                    max_force_n=float(item["max_force_n"]),
-                    kind=str(item.get("kind", item.get("type", "rcs_rot"))),
-                    weight=float(item.get("weight", 1.0)),
-                )
+            sp = ThrusterSpec(
+                name=str(item["name"]),
+                pos_m=(float(item["pos_m"][0]), float(item["pos_m"][1]), float(item["pos_m"][2])),
+                thrust_dir=(float(item["thrust_dir"][0]), float(item["thrust_dir"][1]), float(item["thrust_dir"][2])),
+                max_force_n=float(item["max_force_n"]),
+                kind=str(item.get("kind", item.get("type", "rcs_rot"))),
+                weight=float(item.get("weight", 1.0)),
             )
         else:
             raise TypeError(f"Unsupported thruster item type: {type(item)}")
+        if sp.name in seen_names:
+            raise ValueError(f"Duplicate thruster name '{sp.name}'; all thruster names must be unique.")
+        seen_names.add(sp.name)
+        out.append(sp)
     return out
 
 
@@ -555,6 +566,14 @@ def solve_frame_allocation(
         float(torque_req_nm[1]),
         float(torque_req_nm[2]),
     ]
+    if not all(math.isfinite(x) for x in w_req):
+        raise ValueError(f"Non-finite wrench request: {w_req}")
+    if len({sp.name for sp in specs}) != k:
+        seen: set[str] = set()
+        for sp in specs:
+            if sp.name in seen:
+                raise ValueError(f"Duplicate thruster name '{sp.name}'; all thruster names must be unique.")
+            seen.add(sp.name)
 
     # Build 6 x K effectiveness matrix A_raw
     A_raw = [[0.0] * k for _ in range(6)]
@@ -665,15 +684,24 @@ def solve_trajectory_thrusters(
     n = len(positions)
     if n < 3:
         raise ValueError(f"Trajectory requires >= 3 samples, got {n}.")
-    if mass_kg <= 0.0:
-        raise ValueError(f"mass_kg must be > 0, got {mass_kg}.")
+    if not math.isfinite(mass_kg) or mass_kg <= 0.0:
+        raise ValueError(f"mass_kg must be finite and > 0, got {mass_kg}.")
     if times_s is None:
+        if not math.isfinite(fps) or fps <= 0.0:
+            raise ValueError(f"fps must be finite and > 0, got {fps}.")
         if frames is not None:
             ts = [float(f) / float(fps) for f in frames]
         else:
             ts = [float(i) / float(fps) for i in range(n)]
     else:
         ts = [float(t) for t in times_s]
+    if len(ts) != n or any(not math.isfinite(t) for t in ts) or any(ts[i + 1] - ts[i] <= 1e-9 for i in range(n - 1)):
+        raise ValueError("times_s must have length n, be finite, and strictly increasing.")
+    for idx_p, (pos_v, q_v) in enumerate(zip(positions, quats_wxyz)):
+        if len(pos_v) != 3 or not all(math.isfinite(float(c)) for c in pos_v):
+            raise ValueError(f"Non-finite position at sample {idx_p}: {pos_v}")
+        if len(q_v) != 4 or not all(math.isfinite(float(c)) for c in q_v):
+            raise ValueError(f"Non-finite quaternion at sample {idx_p}: {q_v}")
     frame_nums = [int(f) for f in frames] if frames is not None else list(range(1, n + 1))
 
     specs = parse_thrusters(thrusters) if thrusters is not None else fly_by_wire_fighter_preset(mass_kg)

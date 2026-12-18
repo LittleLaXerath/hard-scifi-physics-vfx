@@ -33,26 +33,31 @@ description: >-
 2. **开场预热与时间轴完备性**：开场第 1 帧（`F0001`）通过负帧预热实现“激战已打响”，空中已有双方在途弹体与先期战损爆点/焦痕；全序列音频/重拍卡点 `0` 帧误差。
 3. **航迹、6-DoF 推力分配与威胁因果建表**：验证全载具轨迹 $C^2$ 连续、横滚角 $C^3$ 平滑、分级过载未越限、无“高油门真空倒减速”；**强制调用 `thruster_solver.py` 统一驱动全部主引擎与 RCS 喷口**（残差 `< 2%`、横滚角加速度与翼尖 RCS 100% 同步、腹部向心 RCS 零寄生力矩）；接近段无威胁平稳平飞，规避机动窗口必有真实近距来袭威胁（禁躲空气）。
 4. **弹道与爆炸全链路核验**：验证发射起点与挂点吻合、目标位于前向视锥、弹体全帧对齐瞬时速度（无蟹行）、**曳光与枪口火光动态裁剪零后穿机身**、`BVHTree` 外装甲迎弹面命中、**全片 `fx_first_frame >= impact_frame`（0 次未命中先爆炸）**且命中事件 `100%` 触发爆炸与 VDB/碎屑。
-5. **运行 6-DoF 推力计算与程序化硬拦截审计**：
+5. **运行 6-DoF 推力计算与程序化硬拦截审计（每步严格检查退出码且分路径落盘，严禁覆盖前序失败报告）**：
 
 ```powershell
-# 0) 生成 6-DoF 刚体推力分配指令（零外部依赖，可直接被 Blender/Python 导入或 CLI 调用）
+# 0) 生成 6-DoF 刚体推力分配指令（零外部依赖，失败立即中止）
 python "D:\SKILLS\hard-scifi-physics-vfx\scripts\thruster_solver.py" `
   --input ".\05_lookdev_qa\flight_pose.json" `
-  --json-out ".\05_lookdev_qa\thruster_alloc.json"
+  --json-out ".\05_lookdev_qa\01_thruster_alloc.json"
+if ($LASTEXITCODE -ne 0) { throw "Stage 0 thruster_solver failed (exit $LASTEXITCODE); render blocked." }
 
-# 1) 独立 JSON 遥测审计（零依赖，任意 Python 3 宿主可直接调用）
+# 1) 独立 JSON 遥测审计（注意：须传入规范遥测结构，不可直接传入原始求解器输出；独立报告路径）
 python "D:\SKILLS\hard-scifi-physics-vfx\scripts\audit_newton_physics.py" `
   --input ".\05_lookdev_qa\physics_telemetry.json" `
-  --json-out ".\05_lookdev_qa\physics_audit_report.json"
+  --json-out ".\05_lookdev_qa\02_telemetry_audit_report.json"
+if ($LASTEXITCODE -ne 0) { throw "Stage 1 telemetry physics gate FAILED (exit $LASTEXITCODE); render blocked." }
 
-# 2) Blender 5.3 后台直接审查 .blend 场景几何、BVHTree 命中与动力学曲线
+# 2) Blender 5.3 后台直接审查 .blend 场景几何、BVHTree 净空/包含/对称与动力学曲线（独立报告路径）
 & "D:\Blender Workbench\Blender\blender.exe" --background --factory-startup --disable-autoexec --python-exit-code 1 `
   --python "D:\SKILLS\hard-scifi-physics-vfx\scripts\audit_newton_physics.py" -- `
   --blend ".\02_scenes\shot02.blend" `
   --config ".\05_lookdev_qa\scene_audit_config.json" `
-  --json-out ".\05_lookdev_qa\physics_audit_report.json"
+  --json-out ".\05_lookdev_qa\03_scene_audit_report.json"
+if ($LASTEXITCODE -ne 0) { throw "Stage 2 Blender scene physics gate FAILED (exit $LASTEXITCODE); render blocked." }
 ```
+
+> **放行硬规则（Fail-Closed）**：仅当以上全部阶段退出码均为 `0`、每份独立报告均为 `"status": "PASS"` 且 `coverage.total_checks_executed > 0`（核实所需审计域均已覆盖）时，才允许解锁渲染；任一阶段失败必须立即中止，严禁覆盖前序失败报告或跳过拦截。
 
 ## 核心公式与红线速查
 

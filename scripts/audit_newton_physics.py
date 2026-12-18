@@ -136,10 +136,113 @@ def resolve_forward(sample: Dict[str, Any], forward_axis: str = "+Y") -> Optiona
     return None
 
 
-def compute_kinematics(frames: List[Dict[str, Any]], fps: float) -> Tuple[List[Tuple[float, float, float]], List[Tuple[float, float, float]]]:
-    """Compute per-frame velocity and acceleration via second-order finite differences."""
+def _is_finite_num(val: Any) -> bool:
+    if isinstance(val, bool) or val is None:
+        return False
+    try:
+        return math.isfinite(float(val))
+    except (TypeError, ValueError):
+        return False
+
+
+def _parse_finite_vec(val: Any, expected_len: int = 3) -> Optional[Tuple[float, ...]]:
+    if not isinstance(val, (list, tuple)) or len(val) != expected_len:
+        return None
+    out: List[float] = []
+    for c in val:
+        if not _is_finite_num(c):
+            return None
+        out.append(float(c))
+    return tuple(out)
+
+
+def _resolve_sample_times(frames: List[Dict[str, Any]], fps: float) -> Tuple[Optional[List[float]], Optional[str]]:
+    """Resolve strictly increasing finite physical timestamps from time_s (preferred) or frame/fps."""
+    if not _is_finite_num(fps) or float(fps) <= 0.0:
+        return None, f"Invalid fps={fps}; fps must be finite and > 0."
+    fps_f = float(fps)
+    has_t = [f.get("time_s") is not None for f in frames]
+    if any(has_t):
+        if not all(has_t):
+            return None, "Partial time_s specification across frames; provide time_s on every frame or omit it completely."
+        times: List[float] = []
+        for idx, f in enumerate(frames):
+            tv = f.get("time_s")
+            if not _is_finite_num(tv):
+                return None, f"Non-finite time_s={tv!r} at sample index {idx}."
+            times.append(float(tv))
+        for i in range(len(times) - 1):
+            if times[i + 1] - times[i] <= 1e-9:
+                return None, f"time_s must be strictly increasing (sample {i}: {times[i]} -> {times[i + 1]})."
+        return times, None
+
+    fnums: List[float] = []
+    for idx, f in enumerate(frames):
+        fv = f.get("frame")
+        if not _is_finite_num(fv):
+            return None, f"Missing or non-finite frame index at sample {idx}."
+        fnums.append(float(fv))
+    for i in range(len(fnums) - 1):
+        if fnums[i + 1] <= fnums[i]:
+            return None, f"Frame indices must be strictly increasing ({fnums[i]} -> {fnums[i + 1]})."
+    return [fn / fps_f for fn in fnums], None
+
+
+def _segment_segment_distance(
+    p1: Tuple[float, float, float],
+    q1: Tuple[float, float, float],
+    p2: Tuple[float, float, float],
+    q2: Tuple[float, float, float],
+) -> float:
+    """Exact minimum Euclidean distance between closed 3D line segments [p1,q1] and [p2,q2]."""
+    d1 = v_sub(q1, p1)
+    d2 = v_sub(q2, p2)
+    r = v_sub(p1, p2)
+    a = v_dot(d1, d1)
+    e = v_dot(d2, d2)
+    f = v_dot(d2, r)
+    eps = 1e-12
+    if a <= eps and e <= eps:
+        return v_norm(r)
+    if a <= eps:
+        s = 0.0
+        t = max(0.0, min(1.0, f / e))
+    else:
+        c = v_dot(d1, r)
+        if e <= eps:
+            t = 0.0
+            s = max(0.0, min(1.0, -c / a))
+        else:
+            b = v_dot(d1, d2)
+            denom = a * e - b * b
+            if denom > eps:
+                s = max(0.0, min(1.0, (b * f - c * e) / denom))
+            else:
+                s = 0.0
+            t = (b * s + f) / e
+            if t < 0.0:
+                t = 0.0
+                s = max(0.0, min(1.0, -c / a))
+            elif t > 1.0:
+                t = 1.0
+                s = max(0.0, min(1.0, (b - c) / a))
+    c1 = v_add(p1, v_scale(d1, s))
+    c2 = v_add(p2, v_scale(d2, t))
+    return v_norm(v_sub(c1, c2))
+
+
+def compute_kinematics(
+    frames: List[Dict[str, Any]],
+    fps: float,
+    times: Optional[List[float]] = None,
+) -> Tuple[List[Tuple[float, float, float]], List[Tuple[float, float, float]]]:
+    """Compute per-frame velocity and acceleration via exact non-uniform 2nd-order finite differences."""
     n = len(frames)
-    times = [float(f["frame"]) / fps for f in frames]
+    if times is None:
+        resolved, err = _resolve_sample_times(frames, fps)
+        if err is not None or resolved is None:
+            raise ValueError(err or "Invalid sample timestamps.")
+        times = resolved
     positions = [tuple(float(c) for c in f["pos"]) for f in frames]
 
     velocities: List[Tuple[float, float, float]] = []
@@ -155,8 +258,11 @@ def compute_kinematics(frames: List[Dict[str, Any]], fps: float) -> Tuple[List[T
             dt = times[n - 1] - times[n - 2]
             velocities.append(v_scale(v_sub(positions[n - 1], positions[n - 2]), 1.0 / dt))
         else:
-            dt = times[i + 1] - times[i - 1]
-            velocities.append(v_scale(v_sub(positions[i + 1], positions[i - 1]), 1.0 / dt))
+            dt0 = times[i] - times[i - 1]
+            dt1 = times[i + 1] - times[i]
+            v_prev = v_scale(v_sub(positions[i], positions[i - 1]), 1.0 / dt0)
+            v_next = v_scale(v_sub(positions[i + 1], positions[i]), 1.0 / dt1)
+            velocities.append(v_scale(v_add(v_scale(v_prev, dt1), v_scale(v_next, dt0)), 1.0 / (dt0 + dt1)))
 
     accels: List[Tuple[float, float, float]] = []
     for i in range(n):
@@ -223,6 +329,15 @@ def audit_crafts(
         name = str(craft.get("name", "unnamed_craft"))
         frames = craft.get("frames", [])
         fwd_axis = str(craft.get("forward_axis", default_fwd_axis))
+        missing_cprops = craft.get("missing_craft_props")
+        if missing_cprops:
+            add_violation(
+                violations,
+                "MISSING_CRAFT_PROPERTY",
+                name,
+                f"Craft '{name}' is missing configured Blender custom property(ies): {sorted(missing_cprops)}.",
+                details={"missing_craft_props": sorted(missing_cprops)},
+            )
         if len(frames) < 3:
             add_violation(
                 violations,
@@ -232,7 +347,44 @@ def audit_crafts(
             )
             continue
 
-        frame_nums = [int(f["frame"]) for f in frames]
+        frame_nums: List[int] = []
+        non_finite_err: Optional[Tuple[Optional[int], str]] = None
+        for idx_f, sample in enumerate(frames):
+            raw_fn = sample.get("frame")
+            if not _is_finite_num(raw_fn):
+                non_finite_err = (None, f"invalid/non-finite frame index at sample {idx_f}")
+                break
+            fnum_i = int(raw_fn)
+            frame_nums.append(fnum_i)
+            if _parse_finite_vec(sample.get("pos"), 3) is None:
+                non_finite_err = (fnum_i, f"non-finite or invalid pos={sample.get('pos')!r}")
+                break
+            if sample.get("vel") is not None and _parse_finite_vec(sample.get("vel"), 3) is None:
+                non_finite_err = (fnum_i, f"non-finite or invalid vel={sample.get('vel')!r}")
+                break
+            if sample.get("acc") is not None and _parse_finite_vec(sample.get("acc"), 3) is None:
+                non_finite_err = (fnum_i, f"non-finite or invalid acc={sample.get('acc')!r}")
+                break
+            if sample.get("quat_wxyz") is not None and _parse_finite_vec(sample.get("quat_wxyz"), 4) is None:
+                non_finite_err = (fnum_i, f"non-finite or invalid quat_wxyz={sample.get('quat_wxyz')!r}")
+                break
+            if sample.get("forward") is not None and _parse_finite_vec(sample.get("forward"), 3) is None:
+                non_finite_err = (fnum_i, f"non-finite or invalid forward={sample.get('forward')!r}")
+                break
+            if sample.get("throttle") is not None and not _is_finite_num(sample.get("throttle")):
+                non_finite_err = (fnum_i, f"non-finite throttle={sample.get('throttle')!r}")
+                break
+
+        if non_finite_err is not None:
+            add_violation(
+                violations,
+                "NON_FINITE_TELEMETRY",
+                name,
+                f"Craft '{name}' contains non-finite telemetry: {non_finite_err[1]}.",
+                frame=non_finite_err[0],
+            )
+            continue
+
         if any(frame_nums[i] >= frame_nums[i + 1] for i in range(len(frame_nums) - 1)):
             add_violation(
                 violations,
@@ -242,7 +394,17 @@ def audit_crafts(
             )
             continue
 
-        velocities, accels = compute_kinematics(frames, fps)
+        times, t_err = _resolve_sample_times(frames, fps)
+        if t_err is not None or times is None:
+            add_violation(
+                violations,
+                "INVALID_TIMEBASE",
+                name,
+                f"Craft '{name}' timebase error: {t_err}",
+            )
+            continue
+
+        velocities, accels = compute_kinematics(frames, fps, times=times)
         g_limit = _craft_g_limit(craft, thr)
         jerk_limit = float(craft.get("max_jerk_gps", thr["jerk_spike_gps"]))
 
@@ -287,7 +449,7 @@ def audit_crafts(
                 max_g_frame = fnum
 
             if i > 0:
-                dt = (frame_nums[i] - frame_nums[i - 1]) / fps
+                dt = times[i] - times[i - 1]
                 jerk_gps = v_norm(v_sub(acc, accels[i - 1])) / (dt * G_STD)
                 if jerk_gps > max_jerk:
                     max_jerk = jerk_gps
@@ -303,6 +465,7 @@ def audit_crafts(
                 "forward": fwd,
                 "quat_wxyz": q_val,
                 "bank_deg": sample.get("bank_deg"),
+                "time_s": times[i],
             }
 
             throttle = sample.get("throttle")
@@ -461,58 +624,68 @@ def audit_ordnance(
         # Trajectory checks (velocity inheritance + no crab-walking)
         incoming_vel = None
         if len(traj) >= 2 and wtype != "orbital_laser":
-            t_frames = [int(p["frame"]) for p in traj]
-            if any(t_frames[i] >= t_frames[i + 1] for i in range(len(t_frames) - 1)):
+            bad_pos = any(_parse_finite_vec(p.get("pos"), 3) is None for p in traj)
+            if bad_pos:
                 add_violation(
                     violations,
-                    "INVALID_FRAME_ORDER",
+                    "NON_FINITE_TELEMETRY",
                     oid,
-                    f"Ordnance '{oid}' trajectory frames must be strictly increasing.",
+                    f"Ordnance '{oid}' trajectory contains non-finite position values.",
                 )
             else:
-                vels, _ = compute_kinematics(traj, fps)
-                v0 = vels[0]
-                incoming_vel = vels[-1]
-                if shooter_vel is not None and shooter_fwd is not None and v_norm(shooter_vel) > 1.0:
-                    sv_fwd = v_dot(shooter_vel, shooter_fwd)
-                    v0_fwd = v_dot(v0, shooter_fwd)
-                    if sv_fwd > 5.0 and v0_fwd < sv_fwd - 5.0:
-                        add_violation(
-                            violations,
-                            "VELOCITY_INHERITANCE_FAILED",
-                            oid,
-                            (
-                                f"Ordnance '{oid}' initial forward speed {v0_fwd:.1f} m/s failed to inherit "
-                                f"craft speed {sv_fwd:.1f} m/s."
-                            ),
-                            frame=launch_frame,
-                            details={"ord_fwd_speed": round(v0_fwd, 2), "craft_fwd_speed": round(sv_fwd, 2)},
-                        )
-
-                crab_limit = float(item.get("crab_angle_max_deg", thr["crab_angle_max_deg"]))
-                worst_crab = 0.0
-                worst_crab_frame = t_frames[0]
-                for idx, pt in enumerate(traj):
-                    ord_fwd = resolve_forward(pt, fwd_axis)
-                    if ord_fwd is None:
-                        continue
-                    c_ang = angle_deg(ord_fwd, vels[idx])
-                    if c_ang is not None and c_ang > worst_crab:
-                        worst_crab = c_ang
-                        worst_crab_frame = t_frames[idx]
-                max_crab_seen = max(max_crab_seen, worst_crab)
-                if worst_crab > crab_limit:
+                t_times, t_err = _resolve_sample_times(traj, fps)
+                if t_err is not None or t_times is None:
                     add_violation(
                         violations,
-                        "CRAB_WALKING_DETECTED",
+                        "INVALID_FRAME_ORDER",
                         oid,
-                        (
-                            f"Ordnance '{oid}' orientation deviated {worst_crab:.2f} deg from instantaneous "
-                            f"velocity at F{worst_crab_frame} (limit {crab_limit:.2f} deg)."
-                        ),
-                        frame=worst_crab_frame,
-                        details={"max_crab_deg": round(worst_crab, 3), "limit_deg": crab_limit},
+                        f"Ordnance '{oid}' trajectory timestamps invalid: {t_err}",
                     )
+                else:
+                    t_frames = [int(p.get("frame", idx_f + 1)) for idx_f, p in enumerate(traj)]
+                    vels, _ = compute_kinematics(traj, fps, times=t_times)
+                    v0 = vels[0]
+                    incoming_vel = vels[-1]
+                    if shooter_vel is not None and shooter_fwd is not None and v_norm(shooter_vel) > 1.0:
+                        sv_fwd = v_dot(shooter_vel, shooter_fwd)
+                        v0_fwd = v_dot(v0, shooter_fwd)
+                        if sv_fwd > 5.0 and v0_fwd < sv_fwd - 5.0:
+                            add_violation(
+                                violations,
+                                "VELOCITY_INHERITANCE_FAILED",
+                                oid,
+                                (
+                                    f"Ordnance '{oid}' initial forward speed {v0_fwd:.1f} m/s failed to inherit "
+                                    f"craft speed {sv_fwd:.1f} m/s."
+                                ),
+                                frame=launch_frame,
+                                details={"ord_fwd_speed": round(v0_fwd, 2), "craft_fwd_speed": round(sv_fwd, 2)},
+                            )
+
+                    crab_limit = float(item.get("crab_angle_max_deg", thr["crab_angle_max_deg"]))
+                    worst_crab = 0.0
+                    worst_crab_frame = t_frames[0]
+                    for idx, pt in enumerate(traj):
+                        ord_fwd = resolve_forward(pt, fwd_axis)
+                        if ord_fwd is None:
+                            continue
+                        c_ang = angle_deg(ord_fwd, vels[idx])
+                        if c_ang is not None and c_ang > worst_crab:
+                            worst_crab = c_ang
+                            worst_crab_frame = t_frames[idx]
+                    max_crab_seen = max(max_crab_seen, worst_crab)
+                    if worst_crab > crab_limit:
+                        add_violation(
+                            violations,
+                            "CRAB_WALKING_DETECTED",
+                            oid,
+                            (
+                                f"Ordnance '{oid}' orientation deviated {worst_crab:.2f} deg from instantaneous "
+                                f"velocity at F{worst_crab_frame} (limit {crab_limit:.2f} deg)."
+                            ),
+                            frame=worst_crab_frame,
+                            details={"max_crab_deg": round(worst_crab, 3), "limit_deg": crab_limit},
+                        )
 
         # Impact surface error & facing normal
         impact_err = item.get("impact_surface_error_m")
@@ -574,27 +747,62 @@ def audit_environment_checks(
     clearances = data.get("clearances", [])
     min_clearance_seen: Optional[float] = None
     for item in clearances:
-        dist = float(item["min_distance_m"])
-        req = float(item.get("required_clearance_m", thr["min_clearance_m"]))
         pair = item.get("pair", ["A", "B"])
         label = f"{pair[0]}<->{pair[1]}"
+        raw_dist = item.get("min_distance_m")
+        raw_req = item.get("required_clearance_m", thr["min_clearance_m"])
+        if not _is_finite_num(raw_dist) or not _is_finite_num(raw_req):
+            add_violation(
+                violations,
+                "NON_FINITE_TELEMETRY",
+                label,
+                f"Clearance record for '{label}' contains non-finite values (min_distance_m={raw_dist!r}, required={raw_req!r}).",
+                frame=item.get("frame"),
+            )
+            continue
+        dist = float(raw_dist)
+        req = float(raw_req)
+        contained = bool(item.get("contained", False))
+        overlap = bool(item.get("overlap", False)) or contained
         min_clearance_seen = dist if min_clearance_seen is None else min(min_clearance_seen, dist)
-        if dist < req or bool(item.get("overlap", False)):
+        if dist < req or overlap:
             add_violation(
                 violations,
                 "CLEARANCE_PENETRATION",
                 label,
-                f"Pair '{label}' clearance {dist:.3f} m violated required {req:.3f} m (overlap={item.get('overlap', False)}).",
+                (
+                    f"Pair '{label}' clearance {dist:.3f} m violated required {req:.3f} m "
+                    f"(overlap={bool(item.get('overlap', False))}, contained={contained})."
+                ),
                 frame=item.get("frame"),
-                details={"min_distance_m": round(dist, 4), "required_m": req},
+                details={"min_distance_m": round(dist, 4), "required_m": req, "contained": contained},
             )
 
     zerog_items = data.get("zerog_vfx", [])
     for dom in zerog_items:
         dname = str(dom.get("name", "vdb_domain"))
-        g_w = float(dom.get("gravity_weight", 0.0))
-        b_d = float(dom.get("buoyancy_density", 0.0))
-        b_h = float(dom.get("buoyancy_heat", 0.0))
+        if bool(dom.get("missing_fluid_domain_modifier", False)):
+            add_violation(
+                violations,
+                "MISSING_FLUID_DOMAIN_MODIFIER",
+                dname,
+                f"Configured fluid domain '{dname}' has no Blender FLUID DOMAIN modifier.",
+            )
+            continue
+        raw_g = dom.get("gravity_weight", 0.0)
+        raw_bd = dom.get("buoyancy_density", 0.0)
+        raw_bh = dom.get("buoyancy_heat", 0.0)
+        if not (_is_finite_num(raw_g) and _is_finite_num(raw_bd) and _is_finite_num(raw_bh)):
+            add_violation(
+                violations,
+                "NON_FINITE_TELEMETRY",
+                dname,
+                f"Zero-G domain '{dname}' contains non-finite fluid parameters.",
+            )
+            continue
+        g_w = float(raw_g)
+        b_d = float(raw_bd)
+        b_h = float(raw_bh)
         if abs(g_w) > 1e-6 or abs(b_d) > 1e-6 or abs(b_h) > 1e-6:
             add_violation(
                 violations,
@@ -607,8 +815,35 @@ def audit_environment_checks(
     sym_items = data.get("symmetry_checks", [])
     for sym in sym_items:
         sname = str(sym.get("name", "hull"))
-        max_gap = float(sym.get("max_gap_m", 0.0))
-        tol = float(sym.get("tolerance_m", thr["symmetry_max_gap_m"]))
+        raw_tol = sym.get("tolerance_m", thr["symmetry_max_gap_m"])
+        if not _is_finite_num(raw_tol):
+            add_violation(violations, "NON_FINITE_TELEMETRY", sname, f"Symmetry check '{sname}' has non-finite tolerance_m={raw_tol!r}.")
+            continue
+        tol = float(raw_tol)
+        unmatched = int(sym.get("unmatched_points", 0))
+        sample_cnt = sym.get("sample_count")
+        if unmatched > 0 or sample_cnt == 0 or sym.get("max_gap_m") is None:
+            add_violation(
+                violations,
+                "ASYMMETRIC_HULL_GAP",
+                sname,
+                (
+                    f"Hull '{sname}' symmetry sampling failed or is one-sided "
+                    f"(sample_count={sample_cnt}, unmatched_points={unmatched}, "
+                    f"has_pos_faces={sym.get('has_pos_faces')}, has_neg_faces={sym.get('has_neg_faces')})."
+                ),
+                details={
+                    "sample_count": sample_cnt,
+                    "unmatched_points": unmatched,
+                    "has_pos_faces": sym.get("has_pos_faces"),
+                    "has_neg_faces": sym.get("has_neg_faces"),
+                },
+            )
+            continue
+        if not _is_finite_num(sym["max_gap_m"]):
+            add_violation(violations, "NON_FINITE_TELEMETRY", sname, f"Symmetry check '{sname}' has non-finite max_gap_m.")
+            continue
+        max_gap = float(sym["max_gap_m"])
         if max_gap > tol:
             add_violation(
                 violations,
@@ -619,7 +854,9 @@ def audit_environment_checks(
             )
 
     opening = data.get("opening_state")
+    opening_checked = 0
     if isinstance(opening, dict):
+        opening_checked = 1
         active_proj = int(opening.get("active_projectiles", 0))
         min_proj = int(opening.get("min_projectiles", thr["in_medias_res_min_projectiles"]))
         factions = opening.get("factions_firing")
@@ -645,6 +882,7 @@ def audit_environment_checks(
         "min_clearance_seen_m": round(min_clearance_seen, 4) if min_clearance_seen is not None else None,
         "zerog_domains_checked": len(zerog_items),
         "symmetry_checked": len(sym_items),
+        "opening_state_checked": opening_checked,
     }
 
 
@@ -696,14 +934,21 @@ def audit_thruster_allocation(
         if isinstance(craft.get("thruster_allocation"), dict):
             item = dict(craft["thruster_allocation"])
             item.setdefault("craft", craft.get("name", "unnamed_craft"))
+            if craft.get("missing_thruster_props") and "missing_thruster_props" not in item:
+                item["missing_thruster_props"] = craft["missing_thruster_props"]
             alloc_items.append(item)
-        elif craft.get("thrusters") and any("thruster_u" in f or "u" in f for f in craft.get("frames", [])):
+        elif (
+            craft.get("thrusters")
+            or craft.get("missing_thruster_props")
+            or any("thruster_u" in f or "u" in f for f in craft.get("frames", []))
+        ):
             alloc_items.append({
                 "craft": craft.get("name", "unnamed_craft"),
                 "mass_kg": craft.get("mass_kg"),
                 "inertia_kgm2": craft.get("inertia_kgm2"),
-                "thrusters": craft["thrusters"],
-                "frames": craft["frames"],
+                "thrusters": craft.get("thrusters"),
+                "missing_thruster_props": craft.get("missing_thruster_props"),
+                "frames": craft.get("frames", []),
             })
 
     res_limit = float(thr["thruster_residual_max_rel"])
@@ -717,15 +962,53 @@ def audit_thruster_allocation(
     overall_max_res = 0.0
     overall_max_arm = 0.0
     total_roll_desyncs = 0
+    valid_items_checked = 0
 
     for item in alloc_items:
         cname = str(item.get("craft", "unnamed_craft"))
         frames = item.get("frames", [])
+        missing_props = item.get("missing_thruster_props")
+        if missing_props:
+            add_violation(
+                violations,
+                "MISSING_THRUSTER_CHANNELS",
+                cname,
+                f"Craft '{cname}' is missing configured Blender thruster custom property(ies): {missing_props}.",
+                details={"missing_thruster_props": missing_props},
+            )
         if not frames:
+            add_violation(
+                violations,
+                "MISSING_THRUSTER_COMMANDS",
+                cname,
+                f"Thruster allocation item for '{cname}' has 0 frames.",
+            )
             continue
 
-        specs = ts.parse_thrusters(item["thrusters"]) if item.get("thrusters") else None
+        specs = None
+        if item.get("thrusters") is not None:
+            try:
+                specs = ts.parse_thrusters(item["thrusters"])
+            except (ValueError, TypeError, KeyError) as exc:
+                add_violation(
+                    violations,
+                    "INVALID_THRUSTER_SPEC",
+                    cname,
+                    f"Craft '{cname}' has invalid thruster specification: {exc}",
+                )
+                continue
+            if not specs:
+                add_violation(
+                    violations,
+                    "INVALID_THRUSTER_SPEC",
+                    cname,
+                    f"Craft '{cname}' thruster list is empty.",
+                )
+                continue
+
         kin_override = None
+        inertia_mat = None
+        mass_kg = 0.0
         if (
             specs is not None
             and item.get("mass_kg") is not None
@@ -733,22 +1016,49 @@ def audit_thruster_allocation(
             and len(frames) >= 3
             and all("pos" in f and "quat_wxyz" in f for f in frames)
         ):
-            times = (
-                [float(f["time_s"]) for f in frames]
-                if all("time_s" in f for f in frames)
-                else [float(f.get("frame", idx + 1)) / fps for idx, f in enumerate(frames)]
-            )
-            kin_override = ts.compute_body_kinematics(
-                [f["pos"] for f in frames],
-                [f["quat_wxyz"] for f in frames],
-                times,
-            )
-            inertia_mat = ts._normalize_inertia(item["inertia_kgm2"])
+            times, t_err = _resolve_sample_times(frames, fps)
+            if t_err is not None or times is None:
+                add_violation(
+                    violations,
+                    "INVALID_TIMEBASE",
+                    cname,
+                    f"Craft '{cname}' thruster allocation timebase error: {t_err}",
+                )
+                continue
+            bad_kin_frame: Optional[int] = None
+            for idx_k, fr_k in enumerate(frames):
+                if _parse_finite_vec(fr_k.get("pos"), 3) is None or _parse_finite_vec(fr_k.get("quat_wxyz"), 4) is None:
+                    bad_kin_frame = int(fr_k.get("frame", idx_k + 1)) if _is_finite_num(fr_k.get("frame", idx_k + 1)) else None
+                    break
+            if bad_kin_frame is not None or not _is_finite_num(item.get("mass_kg")) or float(item["mass_kg"]) <= 0.0:
+                add_violation(
+                    violations,
+                    "NON_FINITE_TELEMETRY",
+                    cname,
+                    f"Craft '{cname}' has non-finite kinematics or invalid mass_kg in thruster allocation.",
+                    frame=bad_kin_frame,
+                )
+                continue
+            try:
+                inertia_mat = ts._normalize_inertia(item["inertia_kgm2"])
+                if not all(all(math.isfinite(c) for c in row) for row in inertia_mat):
+                    raise ValueError("Non-finite inertia tensor")
+                kin_override = ts.compute_body_kinematics(
+                    [f["pos"] for f in frames],
+                    [f["quat_wxyz"] for f in frames],
+                    times,
+                )
+            except (ValueError, TypeError) as exc:
+                add_violation(
+                    violations,
+                    "NON_FINITE_TELEMETRY",
+                    cname,
+                    f"Craft '{cname}' failed inverse dynamics computation: {exc}",
+                )
+                continue
             mass_kg = float(item["mass_kg"])
-        else:
-            inertia_mat = None
-            mass_kg = 0.0
 
+        valid_items_checked += 1
         roll_pos_names = list(item.get("roll_pos_thrusters", []))
         roll_neg_names = list(item.get("roll_neg_thrusters", []))
         rot_names: List[str] = []
@@ -777,10 +1087,14 @@ def audit_thruster_allocation(
         roll_desync_frames: List[Tuple[int, str]] = []
         idle_lit_frames: List[Tuple[int, float]] = []
         ventral_bad_frames: List[Tuple[int, float]] = []
+        oob_u_records: List[Tuple[int, str, float]] = []
+        non_finite_u_frames: List[int] = []
+        unknown_u_channels: set[str] = set()
+        missing_cmd_frames: List[int] = []
 
         for idx, fr in enumerate(frames):
-            fnum = int(fr.get("frame", idx + 1))
-            u_map = fr.get("thruster_u", fr.get("u", {}))
+            fnum = int(fr.get("frame", idx + 1)) if _is_finite_num(fr.get("frame", idx + 1)) else idx + 1
+            u_map = fr.get("thruster_u", fr.get("u"))
 
             if kin_override is not None and inertia_mat is not None:
                 ab = kin_override["acc_body"][idx]
@@ -791,12 +1105,38 @@ def audit_thruster_allocation(
                 ialp = ts._mat3_mul_vec(inertia_mat, alp)
                 tau_req = v_add(ialp, ts._v_cross(wb, iw))
             else:
-                f_req = tuple(float(c) for c in fr.get("force_req_n", (0.0, 0.0, 0.0)))
-                tau_req = tuple(float(c) for c in fr.get("torque_req_nm", (0.0, 0.0, 0.0)))
-                wb = tuple(float(c) for c in fr.get("omega_body_rad_s", (0.0, 0.0, 0.0)))
-                alp = tuple(float(c) for c in fr.get("alpha_body_rad_s2", (0.0, fr.get("alpha_y_rad_s2", 0.0), 0.0)))
+                f_req_v = _parse_finite_vec(fr.get("force_req_n", (0.0, 0.0, 0.0)), 3)
+                t_req_v = _parse_finite_vec(fr.get("torque_req_nm", (0.0, 0.0, 0.0)), 3)
+                wb_v = _parse_finite_vec(fr.get("omega_body_rad_s", (0.0, 0.0, 0.0)), 3)
+                alp_raw = fr.get("alpha_body_rad_s2", (0.0, fr.get("alpha_y_rad_s2", 0.0), 0.0))
+                alp_v = _parse_finite_vec(alp_raw, 3)
+                if f_req_v is None or t_req_v is None or wb_v is None or alp_v is None:
+                    non_finite_u_frames.append(fnum)
+                    continue
+                f_req, tau_req, wb, alp = f_req_v, t_req_v, wb_v, alp_v
 
-            if specs is not None and isinstance(u_map, dict) and u_map:
+            # Validate every supplied thruster command is finite and within physical [0, 1]
+            frame_u_finite = True
+            if isinstance(u_map, dict):
+                for tk_name, raw_u in u_map.items():
+                    if not _is_finite_num(raw_u):
+                        frame_u_finite = False
+                        non_finite_u_frames.append(fnum)
+                        break
+                    uk_val = float(raw_u)
+                    if uk_val < -1e-6 or uk_val > 1.0 + 1e-6:
+                        oob_u_records.append((fnum, str(tk_name), uk_val))
+                    if specs is not None and tk_name not in spec_by_name:
+                        unknown_u_channels.add(str(tk_name))
+            elif u_map is not None:
+                frame_u_finite = False
+                non_finite_u_frames.append(fnum)
+            if not frame_u_finite:
+                continue
+
+            if specs is not None and isinstance(u_map, dict):
+                if not u_map:
+                    missing_cmd_frames.append(fnum)
                 f_alloc = [0.0, 0.0, 0.0]
                 t_alloc = [0.0, 0.0, 0.0]
                 f_trans = [0.0, 0.0, 0.0]
@@ -819,23 +1159,40 @@ def audit_thruster_allocation(
                 arm_m = (v_norm(tuple(t_trans)) / trans_fn) if trans_fn > 10.0 else 0.0
             else:
                 if fr.get("wrench_residual_rel") is not None:
+                    if not _is_finite_num(fr["wrench_residual_rel"]):
+                        non_finite_u_frames.append(fnum)
+                        continue
                     w_rel = float(fr["wrench_residual_rel"])
                 elif "force_alloc_n" in fr and "torque_alloc_nm" in fr:
-                    f_alloc_v = tuple(float(c) for c in fr["force_alloc_n"])
-                    t_alloc_v = tuple(float(c) for c in fr["torque_alloc_nm"])
+                    f_alloc_v = _parse_finite_vec(fr["force_alloc_n"], 3)
+                    t_alloc_v = _parse_finite_vec(fr["torque_alloc_nm"], 3)
+                    if f_alloc_v is None or t_alloc_v is None:
+                        non_finite_u_frames.append(fnum)
+                        continue
                     w_rel = max(
                         v_norm(v_sub(f_alloc_v, f_req)) / max(v_norm(f_req), f_floor),
                         v_norm(v_sub(t_alloc_v, tau_req)) / max(v_norm(tau_req), t_floor),
                     )
                 else:
-                    w_rel = 0.0
+                    missing_cmd_frames.append(fnum)
+                    w_rel = 1.0
                 if fr.get("rcs_trans_effective_arm_m") is not None:
+                    if not _is_finite_num(fr["rcs_trans_effective_arm_m"]):
+                        non_finite_u_frames.append(fnum)
+                        continue
                     arm_m = float(fr["rcs_trans_effective_arm_m"])
                 elif fr.get("ventral_parasitic_torque_nm") is not None and fr.get("ventral_force_n") is not None:
+                    if not (_is_finite_num(fr["ventral_parasitic_torque_nm"]) and _is_finite_num(fr["ventral_force_n"])):
+                        non_finite_u_frames.append(fnum)
+                        continue
                     vf = float(fr["ventral_force_n"])
                     arm_m = abs(float(fr["ventral_parasitic_torque_nm"])) / vf if vf > 10.0 else 0.0
                 else:
                     arm_m = 0.0
+
+            if not (math.isfinite(w_rel) and math.isfinite(arm_m)):
+                non_finite_u_frames.append(fnum)
+                continue
 
             overall_max_res = max(overall_max_res, w_rel)
             if w_rel > res_limit:
@@ -893,6 +1250,41 @@ def audit_thruster_allocation(
                 if max_rot > u_idle_max:
                     idle_lit_frames.append((fnum, max_rot))
 
+        if non_finite_u_frames:
+            add_violation(
+                violations,
+                "NON_FINITE_TELEMETRY",
+                cname,
+                f"Craft '{cname}' has non-finite thruster commands or wrench telemetry at F{non_finite_u_frames[0]} ({len(non_finite_u_frames)} frames).",
+                frame=non_finite_u_frames[0],
+            )
+        if oob_u_records:
+            worst_f, worst_tn, worst_u = max(oob_u_records, key=lambda x: abs(x[2] - 0.5))
+            add_violation(
+                violations,
+                "THRUSTER_COMMAND_OUT_OF_BOUNDS",
+                cname,
+                f"Craft '{cname}' thruster '{worst_tn}' command u={worst_u:.4f} at F{worst_f} is outside physical bounds [0, 1] ({len(oob_u_records)} violation(s)).",
+                frame=worst_f,
+                details={"thruster": worst_tn, "u": round(worst_u, 6), "oob_count": len(oob_u_records)},
+            )
+        if unknown_u_channels:
+            add_violation(
+                violations,
+                "UNKNOWN_THRUSTER_CHANNEL",
+                cname,
+                f"Craft '{cname}' thruster_u contains unknown channel(s) not declared in thrusters: {sorted(unknown_u_channels)}.",
+                details={"unknown_channels": sorted(unknown_u_channels)},
+            )
+        if missing_cmd_frames:
+            add_violation(
+                violations,
+                "MISSING_THRUSTER_COMMANDS",
+                cname,
+                f"Craft '{cname}' has empty/missing thruster commands or residual telemetry on {len(missing_cmd_frames)} frame(s) (first F{missing_cmd_frames[0]}).",
+                frame=missing_cmd_frames[0],
+                details={"missing_frame_count": len(missing_cmd_frames)},
+            )
         if res_bad_frames:
             worst_f, worst_r = max(res_bad_frames, key=lambda x: x[1])
             add_violation(
@@ -936,7 +1328,8 @@ def audit_thruster_allocation(
             )
 
     return {
-        "crafts_checked": len(alloc_items),
+        "crafts_checked": valid_items_checked,
+        "crafts_requested": len(alloc_items),
         "max_wrench_residual_rel": round(overall_max_res, 6),
         "max_rcs_trans_effective_arm_m": round(overall_max_arm, 4),
         "roll_desync_frames": total_roll_desyncs,
@@ -1028,9 +1421,13 @@ def audit_threat_triggered_evasion(
                 i_hi = min(n_ev - 1, idx_s + 1)
                 b_lo = bank_unwrapped[i_lo]
                 b_hi = bank_unwrapped[i_hi]
-                df = int(eval_frames[i_hi]["frame"]) - int(eval_frames[i_lo]["frame"])
-                if b_lo is not None and b_hi is not None and df > 0:
-                    roll_rate_abs = abs((b_hi - b_lo) * fps / float(df))
+                f_lo = int(eval_frames[i_lo]["frame"])
+                f_hi = int(eval_frames[i_hi]["frame"])
+                t_lo = c_frames_map.get(f_lo, {}).get("time_s")
+                t_hi = c_frames_map.get(f_hi, {}).get("time_s")
+                dt_b = (float(t_hi) - float(t_lo)) if (t_lo is not None and t_hi is not None) else ((f_hi - f_lo) / fps)
+                if b_lo is not None and b_hi is not None and dt_b > 1e-9:
+                    roll_rate_abs = abs((b_hi - b_lo) / dt_b)
 
             is_maneuver = (roll_rate_abs > roll_rate_trig) or (lat_g > lat_g_trig)
             is_steady = (roll_rate_abs <= steady_roll_rate_max) and (lat_g <= steady_lat_g_max)
@@ -1303,13 +1700,50 @@ def audit_muzzle_back_penetration(
     }
 
 
-def _extract_fx_first_frame(item: Dict[str, Any]) -> Optional[int]:
-    for key in ("fx_first_frame", "first_fx_frame", "explosion_frame", "breach_frame", "vfx_first_frame"):
+def _inspect_fx_timing(
+    item: Dict[str, Any],
+    *,
+    include_frame_key: bool = False,
+) -> Tuple[Optional[int], List[str]]:
+    """Inspect all FX timing fields, returning (earliest_visible_frame, conflict_messages)."""
+    scalar_keys = ("fx_first_frame", "first_fx_frame", "explosion_frame", "breach_frame", "vfx_first_frame")
+    if include_frame_key:
+        scalar_keys = ("frame",) + scalar_keys
+
+    seen: Dict[str, int] = {}
+    for key in scalar_keys:
         if item.get(key) is not None:
-            return int(item[key])
+            seen[key] = int(item[key])
+
+    fx_list_min: Optional[int] = None
     if item.get("fx_frames"):
-        return min(int(f) for f in item["fx_frames"])
-    return None
+        fx_list_min = min(int(f) for f in item["fx_frames"])
+
+    all_vals = list(seen.values())
+    if fx_list_min is not None:
+        all_vals.append(fx_list_min)
+    if not all_vals:
+        return None, []
+
+    earliest = min(all_vals)
+    conflicts: List[str] = []
+
+    first_keys = [k for k in ("frame", "fx_first_frame", "first_fx_frame", "vfx_first_frame") if k in seen]
+    if len(first_keys) >= 2:
+        vals_set = {seen[k] for k in first_keys}
+        if len(vals_set) > 1:
+            detail = ", ".join(f"{k}={seen[k]}" for k in first_keys)
+            conflicts.append(f"conflicting FX start fields ({detail})")
+
+    if fx_list_min is not None:
+        for k in first_keys:
+            if seen[k] != fx_list_min:
+                conflicts.append(f"{k}={seen[k]} conflicts with min(fx_frames)={fx_list_min}")
+        for k in ("explosion_frame", "breach_frame"):
+            if k in seen and fx_list_min < seen[k]:
+                conflicts.append(f"min(fx_frames)={fx_list_min} precedes {k}={seen[k]}")
+
+    return earliest, conflicts
 
 
 def audit_impact_causality(
@@ -1319,6 +1753,7 @@ def audit_impact_causality(
     checked = 0
     premature_count = 0
     unattributed_count = 0
+    conflict_count = 0
 
     ord_items = data.get("ordnance", data.get("weapons", []))
     ord_by_id: Dict[str, Dict[str, Any]] = {}
@@ -1328,7 +1763,16 @@ def audit_impact_causality(
         imp_f = item.get("impact_frame")
         if imp_f is None and item.get("trajectory") and item.get("explosion_triggered") is True:
             imp_f = int(item["trajectory"][-1]["frame"])
-        fx_f = _extract_fx_first_frame(item)
+        fx_f, fx_conflicts = _inspect_fx_timing(item, include_frame_key=False)
+        for cmsg in fx_conflicts:
+            conflict_count += 1
+            add_violation(
+                violations,
+                "FX_TIMING_CONFLICT",
+                oid,
+                f"Ordnance '{oid}' has inconsistent FX timing metadata: {cmsg}.",
+                frame=fx_f,
+            )
         if imp_f is not None and fx_f is not None:
             checked += 1
             imp_i = int(imp_f)
@@ -1338,7 +1782,7 @@ def audit_impact_causality(
                     violations,
                     "PREMATURE_DETONATION",
                     oid,
-                    f"Ordnance '{oid}' FX activated at F{fx_f} before impact_frame F{imp_i} ({imp_i - fx_f} frame(s) early).",
+                    f"Ordnance '{oid}' earliest FX activated at F{fx_f} before impact_frame F{imp_i} ({imp_i - fx_f} frame(s) early).",
                     frame=fx_f,
                     details={"fx_first_frame": fx_f, "impact_frame": imp_i, "lead_frames": imp_i - fx_f},
                 )
@@ -1349,9 +1793,28 @@ def audit_impact_causality(
             continue
         checked += 1
         ename = str(ev.get("name", ev.get("id", f"impact_event_{idx_e + 1}")))
-        ev_f = int(ev.get("fx_first_frame", ev.get("frame")))
+        ev_f, ev_conflicts = _inspect_fx_timing(ev, include_frame_key=True)
+        if ev_f is None:
+            add_violation(
+                violations,
+                "INVALID_IMPACT_EVENT",
+                ename,
+                f"Impact VFX event '{ename}' has no valid frame / fx_first_frame / fx_frames.",
+            )
+            continue
+        for cmsg in ev_conflicts:
+            conflict_count += 1
+            add_violation(
+                violations,
+                "FX_TIMING_CONFLICT",
+                ename,
+                f"Impact VFX '{ename}' has inconsistent FX timing metadata: {cmsg}.",
+                frame=ev_f,
+            )
+
         pid = ev.get("projectile_id", ev.get("ordnance_id"))
-        imp_f = ev.get("impact_frame")
+        ev_imp = ev.get("impact_frame")
+        imp_f: Optional[int] = None
 
         if pid is not None:
             ord_item = ord_by_id.get(str(pid))
@@ -1365,11 +1828,37 @@ def audit_impact_causality(
                     frame=ev_f,
                 )
                 continue
-            if imp_f is None:
-                imp_f = ord_item.get("impact_frame")
-                if imp_f is None and ord_item.get("trajectory"):
-                    imp_f = int(ord_item["trajectory"][-1]["frame"])
-        elif imp_f is None:
+            ord_imp = ord_item.get("impact_frame")
+            if ord_imp is None and ord_item.get("trajectory"):
+                ord_imp = int(ord_item["trajectory"][-1]["frame"])
+            if ord_imp is not None and ev_imp is not None and int(ev_imp) != int(ord_imp):
+                conflict_count += 1
+                add_violation(
+                    violations,
+                    "IMPACT_FRAME_CONFLICT",
+                    ename,
+                    (
+                        f"Impact VFX '{ename}' declares impact_frame=F{int(ev_imp)}, which conflicts "
+                        f"with linked projectile '{pid}' impact_frame=F{int(ord_imp)}."
+                    ),
+                    frame=ev_f,
+                    details={"event_impact_frame": int(ev_imp), "projectile_impact_frame": int(ord_imp), "projectile_id": str(pid)},
+                )
+            if ord_imp is not None:
+                imp_f = int(ord_imp)
+            elif ev_imp is not None:
+                imp_f = int(ev_imp)
+            else:
+                unattributed_count += 1
+                add_violation(
+                    violations,
+                    "UNATTRIBUTED_IMPACT_VFX",
+                    ename,
+                    f"Impact VFX '{ename}' at F{ev_f} links projectile '{pid}' which has no impact_frame or trajectory.",
+                    frame=ev_f,
+                )
+                continue
+        elif ev_imp is None:
             unattributed_count += 1
             add_violation(
                 violations,
@@ -1379,38 +1868,76 @@ def audit_impact_causality(
                 frame=ev_f,
             )
             continue
+        else:
+            imp_f = int(ev_imp)
 
-        if imp_f is not None and ev_f < int(imp_f):
+        if imp_f is not None and ev_f < imp_f:
             premature_count += 1
             add_violation(
                 violations,
                 "PREMATURE_DETONATION",
                 ename,
-                f"Impact VFX '{ename}' activated at F{ev_f} before impact_frame F{int(imp_f)}.",
+                f"Impact VFX '{ename}' activated at F{ev_f} before authoritative impact_frame F{imp_f}.",
                 frame=ev_f,
-                details={"fx_first_frame": ev_f, "impact_frame": int(imp_f), "projectile_id": pid},
+                details={"fx_first_frame": ev_f, "impact_frame": imp_f, "projectile_id": pid},
             )
 
     return {
         "events_checked": checked,
         "premature_detonations": premature_count,
         "unattributed_vfx": unattributed_count,
+        "timing_conflicts": conflict_count,
     }
 
 
 def run_audit(data: Dict[str, Any]) -> Dict[str, Any]:
-    """Run all physics, ballistics, and VFX audits on canonical telemetry dict."""
-    meta = data.get("meta", {})
-    fps = float(meta.get("fps", 24.0))
+    """Run all physics, ballistics, and VFX audits on canonical telemetry dict (fail-closed)."""
+    violations: List[Dict[str, Any]] = []
+
+    if not isinstance(data, dict):
+        add_violation(violations, "INVALID_SCHEMA", "root", f"Telemetry root must be a JSON object, got {type(data).__name__}.")
+        return {
+            "status": "FAIL",
+            "violation_count": len(violations),
+            "meta": {"fps": 24.0, "forward_axis": "+Y"},
+            "coverage": {"total_checks_executed": 0, "audited_domains": [], "partial_audit": True},
+            "violations": violations,
+        }
+
+    meta = data.get("meta", {}) if isinstance(data.get("meta"), dict) else {}
+    raw_fps = meta.get("fps", 24.0)
+    if not _is_finite_num(raw_fps) or float(raw_fps) <= 0.0:
+        add_violation(violations, "INVALID_TIMEBASE", "meta", f"meta.fps must be finite and > 0, got {raw_fps!r}.")
+        fps = 24.0
+    else:
+        fps = float(raw_fps)
     default_fwd_axis = str(meta.get("forward_axis", "+Y"))
+
+    # Fail-closed guard against piping raw thruster_solver.py output directly into audit_newton_physics.py
+    canonical_keys = {
+        "crafts", "ordnance", "weapons", "clearances", "zerog_vfx", "symmetry_checks",
+        "opening_state", "thruster_allocations", "evasion_checks", "muzzle_clips",
+        "muzzle_flashes", "impact_events", "vfx_events",
+    }
+    if not any(k in data for k in canonical_keys) and ("frames" in data and ("thrusters" in data or "summary" in data)):
+        add_violation(
+            violations,
+            "UNSUPPORTED_INPUT_SCHEMA",
+            "root",
+            (
+                "Input looks like raw thruster_solver.py output (top-level 'frames'/'thrusters'/'summary') rather than "
+                "canonical audit telemetry. Embed it under 'crafts': [{'name': ..., 'mass_kg': ..., 'inertia_kgm2': ..., "
+                "'thrusters': ..., 'frames': ...}] or 'thruster_allocations': [...]."
+            ),
+        )
 
     thr = dict(DEFAULT_THRESHOLDS)
     if isinstance(data.get("thresholds"), dict):
         thr.update(data["thresholds"])
 
-    violations: List[Dict[str, Any]] = []
+    raw_crafts = data.get("crafts", [])
     craft_summaries, craft_lookup = audit_crafts(
-        data.get("crafts", []), fps, default_fwd_axis, thr, violations
+        raw_crafts, fps, default_fwd_axis, thr, violations
     )
     ordnance_items = data.get("ordnance", data.get("weapons", []))
     ordnance_summary = audit_ordnance(
@@ -1426,11 +1953,50 @@ def run_audit(data: Dict[str, Any]) -> Dict[str, Any]:
     )
     causality_summary = audit_impact_causality(data, violations)
 
+    domain_counts = {
+        "crafts": len(craft_summaries),
+        "ordnance": int(ordnance_summary["ordnance_checked"]),
+        "clearances": int(env_summary["clearance_pairs_checked"]),
+        "zerog_vfx": int(env_summary["zerog_domains_checked"]),
+        "symmetry": int(env_summary["symmetry_checked"]),
+        "opening_state": int(env_summary.get("opening_state_checked", 0)),
+        "thruster_allocation": int(thruster_summary["crafts_checked"]),
+        "threat_triggered_evasion": int(evasion_summary["segments_checked"]),
+        "muzzle_back_penetration": int(muzzle_summary["items_checked"]),
+        "impact_causality": int(causality_summary["events_checked"]),
+    }
+    audited_domains = [k for k, cnt in domain_counts.items() if cnt > 0]
+    total_executed = sum(domain_counts.values())
+
+    if total_executed == 0 and not violations:
+        add_violation(
+            violations,
+            "EMPTY_AUDIT_SCOPE",
+            "root",
+            (
+                "Zero physics or geometry checks were executed (empty telemetry or missing --config in --blend mode). "
+                "Fail-closed gate refuses to emit PASS when nothing was audited."
+            ),
+        )
+
+    coverage = {
+        "total_checks_executed": total_executed,
+        "audited_domains": audited_domains,
+        "partial_audit": len(audited_domains) < 7,
+        "counts": domain_counts,
+        "requests": {
+            "crafts": len(raw_crafts),
+            "ordnance": len(ordnance_items),
+            "thruster_allocation": int(thruster_summary.get("crafts_requested", thruster_summary["crafts_checked"])),
+        },
+    }
+
     status = "PASS" if not violations else "FAIL"
     return {
         "status": status,
         "violation_count": len(violations),
         "meta": {"fps": fps, "forward_axis": default_fwd_axis},
+        "coverage": coverage,
         "crafts": craft_summaries,
         "ordnance": ordnance_summary,
         "environment": env_summary,
@@ -1442,7 +2008,7 @@ def run_audit(data: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _world_bvh_from_object(obj: Any, depsgraph: Any) -> Any:
+def _world_bmesh_and_bvh_from_object(obj: Any, depsgraph: Any) -> Tuple[Any, Any]:
     import bmesh
     from mathutils.bvhtree import BVHTree
 
@@ -1451,12 +2017,118 @@ def _world_bvh_from_object(obj: Any, depsgraph: Any) -> Any:
     me = eo.to_mesh()
     bm.from_mesh(me)
     eo.to_mesh_clear()
-    bm.transform(obj.matrix_world)
+    bm.transform(eo.matrix_world)
     bm.verts.ensure_lookup_table()
+    bm.edges.ensure_lookup_table()
     bm.faces.ensure_lookup_table()
     bvh = BVHTree.FromBMesh(bm)
+    return bm, bvh
+
+
+def _world_bvh_from_object(obj: Any, depsgraph: Any) -> Any:
+    bm, bvh = _world_bmesh_and_bvh_from_object(obj, depsgraph)
     bm.free()
     return bvh
+
+
+def _is_closed_mesh(bm: Any) -> bool:
+    return len(bm.faces) >= 4 and len(bm.edges) >= 6 and all(len(e.link_faces) >= 2 for e in bm.edges)
+
+
+def _point_inside_closed_bvh(point: Any, bvh: Any) -> bool:
+    """3-ray majority-vote Jordan parity test for point-in-closed-mesh containment."""
+    from mathutils import Vector
+
+    rays = (
+        Vector((0.57735027, 0.71234567, 0.39912345)).normalized(),
+        Vector((-0.62131415, 0.31415926, 0.71782818)).normalized(),
+        Vector((0.27182818, -0.86602540, 0.41931393)).normalized(),
+    )
+    odd_votes = 0
+    for rdir in rays:
+        hits = 0
+        orig = Vector(point) + rdir * 1e-5
+        for _ in range(64):
+            loc, _, _, _ = bvh.ray_cast(orig, rdir)
+            if loc is None:
+                break
+            hits += 1
+            orig = loc + rdir * 1e-4
+        if hits % 2 == 1:
+            odd_votes += 1
+    return odd_votes >= 2
+
+
+def _exact_mesh_clearance(
+    bm_a: Any,
+    bvh_a: Any,
+    bm_b: Any,
+    bvh_b: Any,
+    *,
+    allow_containment: bool = False,
+) -> Tuple[float, bool, bool]:
+    """Compute exact minimum 3D surface clearance (vertex-face + edge-edge + closed-solid containment)."""
+    if bvh_a.overlap(bvh_b):
+        return 0.0, True, False
+
+    if not allow_containment:
+        if _is_closed_mesh(bm_b) and len(bm_a.verts) > 0 and _point_inside_closed_bvh(bm_a.verts[0].co, bvh_b):
+            return 0.0, True, True
+        if _is_closed_mesh(bm_a) and len(bm_b.verts) > 0 and _point_inside_closed_bvh(bm_b.verts[0].co, bvh_a):
+            return 0.0, True, True
+
+    best_d = float("inf")
+    # 1) Upper bound from vertices, edge midpoints, and face centers -> opponent BVH
+    for bm_src, bvh_dst in ((bm_a, bvh_b), (bm_b, bvh_a)):
+        for v in bm_src.verts:
+            _, _, _, d = bvh_dst.find_nearest(v.co)
+            if d is not None and d < best_d:
+                best_d = d
+        for e in bm_src.edges:
+            mid = (e.verts[0].co + e.verts[1].co) * 0.5
+            _, _, _, d = bvh_dst.find_nearest(mid)
+            if d is not None and d < best_d:
+                best_d = d
+        for f in bm_src.faces:
+            _, _, _, d = bvh_dst.find_nearest(f.calc_center_median())
+            if d is not None and d < best_d:
+                best_d = d
+
+    if math.isinf(best_d):
+        return 9999.0, False, False
+
+    # 2) Exact edge-to-edge minimum distance with provably-sound triangle-inequality pruning:
+    #    for any point p on edge e of half-length L/2 around midpoint m, dist(p, B) >= dist(m, B) - L/2.
+    def _candidate_edges(bm_src: Any, bvh_dst: Any) -> List[Tuple[Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float, float]]]:
+        cands = []
+        for e in bm_src.edges:
+            v0, v1 = e.verts[0].co, e.verts[1].co
+            p0 = (float(v0.x), float(v0.y), float(v0.z))
+            p1 = (float(v1.x), float(v1.y), float(v1.z))
+            half_len = 0.5 * v_norm(v_sub(p1, p0))
+            mid = (v0 + v1) * 0.5
+            _, _, _, md = bvh_dst.find_nearest(mid)
+            if md is not None and (md - half_len) < best_d - 1e-9:
+                mn = (min(p0[0], p1[0]), min(p0[1], p1[1]), min(p0[2], p1[2]))
+                mx = (max(p0[0], p1[0]), max(p0[1], p1[1]), max(p0[2], p1[2]))
+                cands.append((p0, p1, mn, mx))
+        return cands
+
+    edges_a = _candidate_edges(bm_a, bvh_b)
+    edges_b = _candidate_edges(bm_b, bvh_a)
+    for p0, p1, mn_a, mx_a in edges_a:
+        for q0, q1, mn_b, mx_b in edges_b:
+            # Fast 3D AABB lower-bound rejection
+            dx = max(0.0, mn_b[0] - mx_a[0], mn_a[0] - mx_b[0])
+            dy = max(0.0, mn_b[1] - mx_a[1], mn_a[1] - mx_b[1])
+            dz = max(0.0, mn_b[2] - mx_a[2], mn_a[2] - mx_b[2])
+            if dx * dx + dy * dy + dz * dz >= best_d * best_d:
+                continue
+            d_ee = _segment_segment_distance(p0, p1, q0, q1)
+            if d_ee < best_d:
+                best_d = d_ee
+
+    return best_d, False, False
 
 
 def extract_telemetry_from_blender(blend_path: Path, config: Dict[str, Any]) -> Dict[str, Any]:
@@ -1491,9 +2163,17 @@ def extract_telemetry_from_blender(blend_path: Path, config: Dict[str, Any]) -> 
 
     craft_cfgs = config.get("crafts", [])
     craft_frames: Dict[str, List[Dict[str, Any]]] = {c["name"]: [] for c in craft_cfgs}
+    craft_missing_u: Dict[str, Dict[str, str]] = {c["name"]: {} for c in craft_cfgs}
+    craft_missing_props: Dict[str, set[str]] = {c["name"]: set() for c in craft_cfgs}
 
     clearance_cfgs = config.get("clearance_pairs", [])
     sampled_frames = list(range(frame_start, frame_end + 1, step))
+
+    # Optional scene-verified VFX visibility for impact_events that name a Blender object
+    event_obj_visible_frames: Dict[int, List[int]] = {}
+    for idx_ev, ev_cfg in enumerate(telemetry["impact_events"]):
+        if isinstance(ev_cfg, dict) and ev_cfg.get("object"):
+            event_obj_visible_frames[idx_ev] = []
 
     for fnum in sampled_frames:
         scene.frame_set(fnum)
@@ -1512,19 +2192,35 @@ def extract_telemetry_from_blender(blend_path: Path, config: Dict[str, Any]) -> 
                 "quat_wxyz": [q.w, q.x, q.y, q.z],
             }
             t_prop = ccfg.get("throttle_prop")
-            if t_prop and t_prop in eo:
-                entry["throttle"] = float(eo[t_prop])
+            if t_prop:
+                if t_prop in eo:
+                    entry["throttle"] = float(eo[t_prop])
+                else:
+                    craft_missing_props[cname].add(str(t_prop))
             r_prop = ccfg.get("retro_prop")
-            if r_prop and r_prop in eo:
-                entry["retro_active"] = bool(eo[r_prop])
+            if r_prop:
+                if r_prop in eo:
+                    entry["retro_active"] = bool(eo[r_prop])
+                else:
+                    craft_missing_props[cname].add(str(r_prop))
             u_props = ccfg.get("thruster_props")
             if isinstance(u_props, dict):
-                entry["thruster_u"] = {
-                    t_name: float(eo[p_name])
-                    for t_name, p_name in u_props.items()
-                    if p_name in eo
-                }
+                u_vals: Dict[str, float] = {}
+                for t_name, p_name in u_props.items():
+                    if p_name in eo:
+                        u_vals[t_name] = float(eo[p_name])
+                    else:
+                        craft_missing_u[cname][str(t_name)] = str(p_name)
+                entry["thruster_u"] = u_vals
             craft_frames[cname].append(entry)
+
+        for idx_ev, vis_list in event_obj_visible_frames.items():
+            ev_obj_name = telemetry["impact_events"][idx_ev]["object"]
+            ev_obj = bpy.data.objects.get(ev_obj_name)
+            if ev_obj is None:
+                raise KeyError(f"Impact event object '{ev_obj_name}' not found in {blend_path}.")
+            if not ev_obj.evaluated_get(depsgraph).hide_render:
+                vis_list.append(fnum)
 
         for mcfg in config.get("muzzle_clip_objects", []):
             f0, f1 = mcfg.get("frame_range", [frame_start, frame_end])
@@ -1558,40 +2254,44 @@ def extract_telemetry_from_blender(blend_path: Path, config: Dict[str, Any]) -> 
             ob = bpy.data.objects.get(pcfg["b"])
             if oa is None or ob is None:
                 raise KeyError(f"Clearance objects '{pcfg['a']}', '{pcfg['b']}' not found.")
-            bvh_a = _world_bvh_from_object(oa, depsgraph)
-            bvh_b = _world_bvh_from_object(ob, depsgraph)
-            overlaps = bvh_a.overlap(bvh_b)
-            min_dist = 0.0 if overlaps else float("inf")
-            if not overlaps:
-                for src, dst in ((oa, bvh_b), (ob, bvh_a)):
-                    bm = bmesh.new()
-                    eo = src.evaluated_get(depsgraph)
-                    me = eo.to_mesh()
-                    bm.from_mesh(me)
-                    eo.to_mesh_clear()
-                    bm.transform(src.matrix_world)
-                    for v in bm.verts:
-                        _, _, _, d = dst.find_nearest(v.co)
-                        if d < min_dist:
-                            min_dist = d
-                    bm.free()
-            if math.isinf(min_dist):
-                min_dist = 9999.0
-            telemetry["clearances"].append({
+            bm_a, bvh_a = _world_bmesh_and_bvh_from_object(oa, depsgraph)
+            bm_b, bvh_b = _world_bmesh_and_bvh_from_object(ob, depsgraph)
+            min_dist, overlaps, contained = _exact_mesh_clearance(
+                bm_a,
+                bvh_a,
+                bm_b,
+                bvh_b,
+                allow_containment=bool(pcfg.get("allow_containment", False)),
+            )
+            bm_a.free()
+            bm_b.free()
+            cl_entry: Dict[str, Any] = {
                 "pair": [pcfg["a"], pcfg["b"]],
                 "frame": fnum,
                 "min_distance_m": 0.0 if overlaps else min_dist,
-                "required_clearance_m": float(pcfg.get("required_m", DEFAULT_THRESHOLDS["min_clearance_m"])),
                 "overlap": bool(overlaps),
-            })
+                "contained": bool(contained),
+            }
+            if pcfg.get("required_m") is not None:
+                cl_entry["required_clearance_m"] = float(pcfg["required_m"])
+            elif pcfg.get("required_clearance_m") is not None:
+                cl_entry["required_clearance_m"] = float(pcfg["required_clearance_m"])
+            telemetry["clearances"].append(cl_entry)
+
+    for idx_ev, vis_list in event_obj_visible_frames.items():
+        if vis_list:
+            ev_dict = dict(telemetry["impact_events"][idx_ev])
+            ev_dict["fx_frames"] = vis_list
+            telemetry["impact_events"][idx_ev] = ev_dict
 
     for ccfg in craft_cfgs:
-        c_entry = {
-            "name": ccfg["name"],
+        cname = ccfg["name"]
+        c_entry: Dict[str, Any] = {
+            "name": cname,
             "class": ccfg.get("class", "fighter"),
             "forward_axis": ccfg.get("forward_axis", config.get("forward_axis", "+Y")),
             "max_g": ccfg.get("max_g"),
-            "frames": craft_frames[ccfg["name"]],
+            "frames": craft_frames[cname],
         }
         if "mass_kg" in ccfg:
             c_entry["mass_kg"] = ccfg["mass_kg"]
@@ -1599,6 +2299,10 @@ def extract_telemetry_from_blender(blend_path: Path, config: Dict[str, Any]) -> 
             c_entry["inertia_kgm2"] = ccfg["inertia_kgm2"]
         if "thrusters" in ccfg:
             c_entry["thrusters"] = ccfg["thrusters"]
+        if craft_missing_u[cname]:
+            c_entry["missing_thruster_props"] = craft_missing_u[cname]
+        if craft_missing_props[cname]:
+            c_entry["missing_craft_props"] = sorted(craft_missing_props[cname])
         telemetry["crafts"].append(c_entry)
 
     # Ordnance extraction & target ray_cast verification against target mesh
@@ -1688,28 +2392,50 @@ def extract_telemetry_from_blender(blend_path: Path, config: Dict[str, Any]) -> 
             bmesh.ops.delete(bm_pos, geom=del_neg, context="FACES")
         bvh_pos = BVHTree.FromBMesh(bm_pos)
 
+        has_neg_faces = len(bm_neg.faces) > 0
+        has_pos_faces = len(bm_pos.faces) > 0
         max_gap = 0.0
+        sample_count = 0
+        unmatched_points = 0
         sample_pts = [v.co for v in bm.verts] + [f.calc_center_median() for f in bm.faces]
         for pt in sample_pts:
             if not (y_min <= pt.y <= y_max and z_min <= pt.z <= z_max):
                 continue
             if pt.x > 0.05:
-                _, _, _, d = bvh_neg_mirrored.find_nearest(pt)
-                if d is not None and d > max_gap:
-                    max_gap = d
+                sample_count += 1
+                if not has_neg_faces:
+                    unmatched_points += 1
+                else:
+                    _, _, _, d = bvh_neg_mirrored.find_nearest(pt)
+                    if d is None:
+                        unmatched_points += 1
+                    elif d > max_gap:
+                        max_gap = d
             elif pt.x < -0.05:
-                mirrored = Vector((-pt.x, pt.y, pt.z))
-                _, _, _, d = bvh_pos.find_nearest(mirrored)
-                if d is not None and d > max_gap:
-                    max_gap = d
+                sample_count += 1
+                if not has_pos_faces:
+                    unmatched_points += 1
+                else:
+                    mirrored = Vector((-pt.x, pt.y, pt.z))
+                    _, _, _, d = bvh_pos.find_nearest(mirrored)
+                    if d is None:
+                        unmatched_points += 1
+                    elif d > max_gap:
+                        max_gap = d
         bm.free()
         bm_neg.free()
         bm_pos.free()
-        telemetry["symmetry_checks"].append({
+        sym_entry: Dict[str, Any] = {
             "name": scfg["name"],
-            "max_gap_m": max_gap,
-            "tolerance_m": float(scfg.get("tolerance_m", DEFAULT_THRESHOLDS["symmetry_max_gap_m"])),
-        })
+            "max_gap_m": None if (unmatched_points > 0 or sample_count == 0) else max_gap,
+            "sample_count": sample_count,
+            "unmatched_points": unmatched_points,
+            "has_pos_faces": has_pos_faces,
+            "has_neg_faces": has_neg_faces,
+        }
+        if scfg.get("tolerance_m") is not None:
+            sym_entry["tolerance_m"] = float(scfg["tolerance_m"])
+        telemetry["symmetry_checks"].append(sym_entry)
 
     # Zero-G fluid domains
     grav_scale = 1.0 if (scene.use_gravity and any(abs(x) > 1e-6 for x in scene.gravity)) else 0.0
@@ -1717,8 +2443,10 @@ def extract_telemetry_from_blender(blend_path: Path, config: Dict[str, Any]) -> 
         obj = bpy.data.objects.get(dname)
         if obj is None:
             raise KeyError(f"Fluid domain '{dname}' not found.")
+        found_domain = False
         for mod in obj.modifiers:
             if mod.type == "FLUID" and mod.fluid_type == "DOMAIN":
+                found_domain = True
                 ds = mod.domain_settings
                 telemetry["zerog_vfx"].append({
                     "name": dname,
@@ -1726,6 +2454,11 @@ def extract_telemetry_from_blender(blend_path: Path, config: Dict[str, Any]) -> 
                     "buoyancy_density": float(ds.alpha),
                     "buoyancy_heat": float(ds.beta),
                 })
+        if not found_domain:
+            telemetry["zerog_vfx"].append({
+                "name": dname,
+                "missing_fluid_domain_modifier": True,
+            })
 
     return telemetry
 
