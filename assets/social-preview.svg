@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-label="hard-scifi-physics-vfx social preview">
+  <defs>
+    <radialGradient id="cardBg" cx="30%" cy="50%" r="75%">
+      <stop offset="0%" stop-color="#142640" />
+      <stop offset="58%" stop-color="#070C15" />
+      <stop offset="100%" stop-color="#04060A" />
+    </radialGradient>
+    <pattern id="grid" width="64" height="64" patternUnits="userSpaceOnUse">
+      <path d="M 64 0 L 0 0 0 64" fill="none" stroke="#5E9CB8" stroke-opacity="0.09" stroke-width="1" />
+    </pattern>
+    <linearGradient id="plumeG" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFF5DE" stop-opacity="0.96" />
+      <stop offset="45%" stop-color="#F6D392" stop-opacity="0.88" />
+      <stop offset="100%" stop-color="#F6D392" stop-opacity="0.14" />
+    </linearGradient>
+  </defs>
+
+  <rect width="1280" height="640" fill="url(#cardBg)" />
+  <rect width="1280" height="640" fill="url(#grid)" />
+  <rect x="36" y="36" width="1208" height="568" fill="none" stroke="#5E9CB8" stroke-opacity="0.28" stroke-width="1.5" />
+  <line x1="36" y1="36" x2="1244" y2="36" stroke="#F6D392" stroke-opacity="0.65" stroke-width="3" />
+
+  <!-- Left Mission Patch Emblem -->
+  <g transform="translate(110, 148) scale(2.15)">
+    <circle cx="80" cy="80" r="76" fill="#060B13" stroke="#5E9CB8" stroke-opacity="0.48" stroke-width="1.6" />
+    <circle cx="80" cy="80" r="68" fill="none" stroke="#F6D392" stroke-opacity="0.45" stroke-width="1.5" />
+    <line x1="80" y1="18" x2="80" y2="142" stroke="#5E9CB8" stroke-opacity="0.28" stroke-width="1.2" />
+    <line x1="18" y1="80" x2="142" y2="80" stroke="#5E9CB8" stroke-opacity="0.28" stroke-width="1.2" />
+    <ellipse cx="80" cy="80" rx="64" ry="24" fill="none" stroke="#F6D392" stroke-width="2.4" transform="rotate(-28 80 80)" />
+    <polygon points="80,94 67,130 93,130" fill="url(#plumeG)" />
+    <polygon points="80,32 107,104 80,90 53,104" fill="#0A1220" stroke="#F7F5F0" stroke-width="2.8" stroke-linejoin="miter" />
+    <circle cx="80" cy="78" r="4.6" fill="#F6D392" />
+    <circle cx="136" cy="50" r="4.2" fill="#F7F5F0" />
+  </g>
+
+  <!-- Right Title & Telemetry Specs -->
+  <g transform="translate(505, 190)">
+    <text x="0" y="0" fill="#5E9CB8" font-family="'JetBrains Mono', 'Cascadia Mono', Consolas, monospace" font-size="22" font-weight="700" letter-spacing="4">
+      OPEN-SOURCE AGENT SKILL · ZERO DEPS
+    </text>
+    <text x="0" y="74" fill="#F7F5F0" font-family="'JetBrains Mono', 'Cascadia Mono', Consolas, monospace" font-size="56" font-weight="700">
+      hard-scifi-physics-vfx
+    </text>
+    <rect x="0" y="102" width="120" height="4" fill="#F6D392" />
+    <text x="0" y="156" fill="#F1EFEA" fill-opacity="0.82" font-family="'Segoe UI', 'Microsoft YaHei', sans-serif" font-size="28" font-weight="600">
+      6-DoF Newtonian Spaceflight · Thruster Allocation Solver
+    </text>
+    <text x="0" y="198" fill="#F1EFEA" fill-opacity="0.72" font-family="'Segoe UI', 'Microsoft YaHei', sans-serif" font-size="26">
+      Pre-Render Hard Physics Gate · Blender 5.x + AI Workflow
+    </text>
+
+    <g transform="translate(0, 248)">
+      <rect x="0" y="0" width="198" height="46" rx="4" fill="#0E1A2B" stroke="#34D399" stroke-width="1.5" />
+      <text x="99" y="30" text-anchor="middle" fill="#34D399" font-family="'JetBrains Mono', Consolas, monospace" font-size="19" font-weight="700">RESIDUAL &lt; 2%</text>
+
+      <rect x="218" y="0" width="212" height="46" rx="4" fill="#0E1A2B" stroke="#F6D392" stroke-width="1.5" />
+      <text x="324" y="30" text-anchor="middle" fill="#F6D392" font-family="'JetBrains Mono', Consolas, monospace" font-size="19" font-weight="700">7 HARD GATES</text>
+
+      <rect x="450" y="0" width="216" height="46" rx="4" fill="#0E1A2B" stroke="#5E9CB8" stroke-width="1.5" />
+      <text x="558" y="30" text-anchor="middle" fill="#5E9CB8" font-family="'JetBrains Mono', Consolas, monospace" font-size="19" font-weight="700">18/18 TESTS OK</text>
+    </g>
+  </g>
+</svg>

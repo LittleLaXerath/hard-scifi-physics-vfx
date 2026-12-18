@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="./assets/logo.svg" alt="hard-scifi-physics-vfx logo" width="148" />
+
 # hard-scifi-physics-vfx
 
 **硬科幻牛顿空天动力学 · 6-DoF 推力分配计算器 · 渲染前硬拦截物理审计 · 工程空天物理纠错参考**
@@ -84,6 +86,7 @@
 hard-scifi-physics-vfx/
 ├── SKILL.md                                             # Agent 技能入口与五步强制门禁
 ├── README.md / README.en.md                             # 中英双语说明（按钮切换）
+├── assets/                                              # 品牌 Logo（logo.svg / logo.png）与 GitHub 社交预览图
 ├── agents/openai.yaml                                   # 跨工具接口配置
 ├── references/
 │   ├── newtonian-spaceflight.md                         # 6-DoF 动力学、推力分配、C³ 横滚与威胁规避

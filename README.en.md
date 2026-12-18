@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="./assets/logo.svg" alt="hard-scifi-physics-vfx logo" width="148" />
+
 # hard-scifi-physics-vfx
 
 **Hard Sci-Fi Newtonian Spaceflight · 6-DoF Thruster Allocation Solver · Pre-Render Hard-Gate Auditor · Optional Aerospace Sanity-Check Reference**
@@ -84,6 +86,7 @@ It distills real production lessons into a **6-DoF rigid-body thruster allocatio
 hard-scifi-physics-vfx/
 ├── SKILL.md                                             # Agent skill entry point & 5-step hard physics gate
 ├── README.md / README.en.md                             # Bilingual Chinese / English documentation (button switcher)
+├── assets/                                              # Brand emblem (logo.svg / logo.png) & GitHub social preview
 ├── agents/openai.yaml                                   # Cross-agent interface metadata
 ├── references/
 │   ├── newtonian-spaceflight.md                         # 6-DoF dynamics, thruster allocation, C³ roll & causal evasion

@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 160 160" role="img" aria-label="hard-scifi-physics-vfx logo">
+  <defs>
+    <radialGradient id="bgGlow" cx="50%" cy="46%" r="54%">
+      <stop offset="0%" stop-color="#132238" />
+      <stop offset="68%" stop-color="#070C15" />
+      <stop offset="100%" stop-color="#04060A" />
+    </radialGradient>
+    <linearGradient id="plumeGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFF5DE" stop-opacity="0.96" />
+      <stop offset="42%" stop-color="#F6D392" stop-opacity="0.88" />
+      <stop offset="100%" stop-color="#F6D392" stop-opacity="0.18" />
+    </linearGradient>
+    <filter id="softGlow" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="2.4" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Deep-Space Mission Patch Backing (high contrast on both GitHub Light & Dark themes) -->
+  <circle cx="80" cy="80" r="76" fill="url(#bgGlow)" stroke="#5E9CB8" stroke-opacity="0.45" stroke-width="1.8" />
+  <circle cx="80" cy="80" r="68" fill="none" stroke="#F6D392" stroke-opacity="0.42" stroke-width="1.6" />
+
+  <!-- Subtle 6-DoF Coordinate Reticle -->
+  <line x1="80" y1="18" x2="80" y2="142" stroke="#5E9CB8" stroke-opacity="0.28" stroke-width="1.2" />
+  <line x1="18" y1="80" x2="142" y2="80" stroke="#5E9CB8" stroke-opacity="0.28" stroke-width="1.2" />
+
+  <!-- Inclined Orbital Vector Ring -->
+  <ellipse
+    cx="80"
+    cy="80"
+    rx="64"
+    ry="24"
+    fill="none"
+    stroke="#F6D392"
+    stroke-width="2.4"
+    transform="rotate(-28 80 80)"
+    filter="url(#softGlow)"
+  />
+
+  <!-- Under-Expanded Vacuum Exhaust Fan -->
+  <polygon points="80,94 67,130 93,130" fill="url(#plumeGrad)" />
+
+  <!-- Space Fighter Delta Silhouette -->
+  <polygon
+    points="80,32 107,104 80,90 53,104"
+    fill="#0A1220"
+    stroke="#F7F5F0"
+    stroke-width="2.9"
+    stroke-linejoin="miter"
+  />
+
+  <!-- Zero-Lever-Arm CoM Marker & Orbital Satellite Node -->
+  <circle cx="80" cy="78" r="4.6" fill="#F6D392" />
+  <circle cx="136" cy="50" r="4.2" fill="#F7F5F0" />
+  <circle cx="136" cy="50" r="7.5" fill="none" stroke="#5E9CB8" stroke-opacity="0.55" stroke-width="1.1" />
+</svg>
