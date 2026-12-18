@@ -8,7 +8,9 @@
 
 <p>
   <a href="./README.md"><img src="https://img.shields.io/badge/%E8%AF%AD%E8%A8%80-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-2563eb?style=for-the-badge" alt="简体中文"></a>
+  <a href="./README.zh-TW.md"><img src="https://img.shields.io/badge/%E8%AA%9E%E8%A8%80-%E7%B9%81%E9%AB%94%E4%B8%AD%E6%96%87-374151?style=for-the-badge" alt="繁體中文"></a>
   <a href="./README.en.md"><img src="https://img.shields.io/badge/Language-English-374151?style=for-the-badge" alt="English"></a>
+  <a href="./README.ja.md"><img src="https://img.shields.io/badge/%E8%A8%80%E8%AA%9E-%E6%97%A5%E6%9C%AC%E8%AA%9E-374151?style=for-the-badge" alt="日本語"></a>
 </p>
 
 <p>
@@ -85,7 +87,7 @@
 ```text
 hard-scifi-physics-vfx/
 ├── SKILL.md                                             # Agent 技能入口与五步强制门禁
-├── README.md / README.en.md                             # 中英双语说明（按钮切换）
+├── README.md / README.zh-TW.md / README.en.md / README.ja.md  # 四语说明（简/繁/英/日按钮切换）
 ├── assets/                                              # 品牌 Logo（logo.svg / logo.png）与 GitHub 社交预览图
 ├── agents/openai.yaml                                   # 跨工具接口配置
 ├── references/

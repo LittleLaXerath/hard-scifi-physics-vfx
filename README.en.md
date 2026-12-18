@@ -8,7 +8,9 @@
 
 <p>
   <a href="./README.md"><img src="https://img.shields.io/badge/%E8%AF%AD%E8%A8%80-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-374151?style=for-the-badge" alt="简体中文"></a>
+  <a href="./README.zh-TW.md"><img src="https://img.shields.io/badge/%E8%AA%9E%E8%A8%80-%E7%B9%81%E9%AB%94%E4%B8%AD%E6%96%87-374151?style=for-the-badge" alt="繁體中文"></a>
   <a href="./README.en.md"><img src="https://img.shields.io/badge/Language-English-2563eb?style=for-the-badge" alt="English"></a>
+  <a href="./README.ja.md"><img src="https://img.shields.io/badge/%E8%A8%80%E8%AA%9E-%E6%97%A5%E6%9C%AC%E8%AA%9E-374151?style=for-the-badge" alt="日本語"></a>
 </p>
 
 <p>
@@ -85,7 +87,7 @@ It distills real production lessons into a **6-DoF rigid-body thruster allocatio
 ```text
 hard-scifi-physics-vfx/
 ├── SKILL.md                                             # Agent skill entry point & 5-step hard physics gate
-├── README.md / README.en.md                             # Bilingual Chinese / English documentation (button switcher)
+├── README.md / README.zh-TW.md / README.en.md / README.ja.md  # 4-language docs (ZH-CN / ZH-TW / EN / JA switcher)
 ├── assets/                                              # Brand emblem (logo.svg / logo.png) & GitHub social preview
 ├── agents/openai.yaml                                   # Cross-agent interface metadata
 ├── references/
