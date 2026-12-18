@@ -57,7 +57,7 @@ if ($LASTEXITCODE -ne 0) { throw "Stage 1 telemetry physics gate FAILED (exit $L
 if ($LASTEXITCODE -ne 0) { throw "Stage 2 Blender scene physics gate FAILED (exit $LASTEXITCODE); render blocked." }
 ```
 
-> **放行硬规则（Fail-Closed）**：仅当以上全部阶段退出码均为 `0`、每份独立报告均为 `"status": "PASS"` 且 `coverage.total_checks_executed > 0`（核实所需审计域均已覆盖）时，才允许解锁渲染；任一阶段失败必须立即中止，严禁覆盖前序失败报告或跳过拦截。
+> **放行硬规则（Fail-Closed）**：仅当以上全部阶段退出码均为 `0`、第 0 步求解器 `01_thruster_alloc.json` 满足 `summary.residual_pass_2pct == true`，且第 1/2 步审计报告（`02_telemetry_audit_report.json` / `03_scene_audit_report.json`）均为 `"status": "PASS"`、`coverage.total_checks_executed > 0`（并逐项核实本镜头所需审计域的 `executed > 0` 与 `skipped == 0`）时，才允许解锁渲染；任一阶段失败必须立即中止，严禁覆盖前序失败报告或跳过拦截。
 
 ## 核心公式与红线速查
 

@@ -18,7 +18,7 @@
   <img src="https://img.shields.io/badge/Blender-5.x%20Compatible-ea580c?style=flat-square" alt="Blender 5.x">
   <img src="https://img.shields.io/badge/Physics%20Gate-Hard%20Blocking-dc2626?style=flat-square" alt="Hard Blocking Gate">
   <img src="https://img.shields.io/badge/Aerospace%20Ref-Optional%20Sanity--Check-7c3aed?style=flat-square" alt="Optional Aerospace Reference">
-  <img src="https://img.shields.io/badge/Unit%20Tests-23%20Passed-16a34a?style=flat-square" alt="23 Unit Tests Passed">
+  <img src="https://img.shields.io/badge/Unit%20Tests-27%20Passed-16a34a?style=flat-square" alt="27 Unit Tests Passed">
 </p>
 
 </div>
@@ -100,7 +100,7 @@ hard-scifi-physics-vfx/
 └── scripts/
     ├── thruster_solver.py                               # 零相依 6-DoF 剛體牛頓推力分配求解器
     ├── audit_newton_physics.py                          # 獨立 JSON / Blender .blend 硬攔截稽核腳本
-    └── test_audit_newton_physics.py                     # 23 項正／反單元測試（含 Blender 背景實景與對抗回歸測試）
+    └── test_audit_newton_physics.py                     # 27 項正／反單元測試（含 Blender 背景實景與兩輪對抗回歸測試）
 ```
 
 ---
@@ -115,7 +115,7 @@ hard-scifi-physics-vfx/
 ```bash
 set -euo pipefail
 
-# 1. 執行全部 23 項單元測試（零外部相依；若本機安裝 Blender 5.x 會自動加測 .blend 實景與對抗回歸稽核）
+# 1. 執行全部 27 項單元測試（零外部相依；若本機安裝 Blender 5.x 會自動加測 .blend 實景與對抗回歸稽核）
 python scripts/test_audit_newton_physics.py -v
 
 # 2. 求解 6-DoF 剛體推力分配指令（獨立輸出路徑）

@@ -18,7 +18,7 @@
   <img src="https://img.shields.io/badge/Blender-5.x%20Compatible-ea580c?style=flat-square" alt="Blender 5.x">
   <img src="https://img.shields.io/badge/Physics%20Gate-Hard%20Blocking-dc2626?style=flat-square" alt="Hard Blocking Gate">
   <img src="https://img.shields.io/badge/Aerospace%20Ref-Optional%20Sanity--Check-7c3aed?style=flat-square" alt="Optional Aerospace Reference">
-  <img src="https://img.shields.io/badge/Unit%20Tests-23%20Passed-16a34a?style=flat-square" alt="23 Unit Tests Passed">
+  <img src="https://img.shields.io/badge/Unit%20Tests-27%20Passed-16a34a?style=flat-square" alt="27 Unit Tests Passed">
 </p>
 
 </div>
@@ -100,7 +100,7 @@ hard-scifi-physics-vfx/
 └── scripts/
     ├── thruster_solver.py                               # ゼロ依存 6-DoF 剛体ニュートン推力配分ソルバー
     ├── audit_newton_physics.py                          # JSON / Blender .blend 対応ハードゲート物理監査
-    └── test_audit_newton_physics.py                     # 正・負23項目のユニットテスト（ヘッドレス Blender＆敵対的回帰テスト含む）
+    └── test_audit_newton_physics.py                     # 正・負27項目のユニットテスト（ヘッドレス Blender＆2段階敵対的回帰テスト含む）
 ```
 
 ---
@@ -115,7 +115,7 @@ hard-scifi-physics-vfx/
 ```bash
 set -euo pipefail
 
-# 1. 全23項目のユニットテストを実行（外部依存ゼロ；Blender 5.x 導入環境では .blend 実機＆敵対的回帰監査も自動実行）
+# 1. 全27項目のユニットテストを実行（外部依存ゼロ；Blender 5.x 導入環境では .blend 実機＆敵対的回帰監査も自動実行）
 python scripts/test_audit_newton_physics.py -v
 
 # 2. 6-DoF 剛体推力配分コマンドを計算（段階別の独立出力先）

@@ -18,7 +18,7 @@
   <img src="https://img.shields.io/badge/Blender-5.x%20Compatible-ea580c?style=flat-square" alt="Blender 5.x">
   <img src="https://img.shields.io/badge/Physics%20Gate-Hard%20Blocking-dc2626?style=flat-square" alt="Hard Blocking Gate">
   <img src="https://img.shields.io/badge/Aerospace%20Ref-Optional%20Sanity--Check-7c3aed?style=flat-square" alt="Optional Aerospace Reference">
-  <img src="https://img.shields.io/badge/Unit%20Tests-23%20Passed-16a34a?style=flat-square" alt="23 Unit Tests Passed">
+  <img src="https://img.shields.io/badge/Unit%20Tests-27%20Passed-16a34a?style=flat-square" alt="27 Unit Tests Passed">
 </p>
 
 </div>
@@ -100,7 +100,7 @@ hard-scifi-physics-vfx/
 └── scripts/
     ├── thruster_solver.py                               # Zero-dependency 6-DoF Newtonian thruster allocation solver
     ├── audit_newton_physics.py                          # Standalone JSON / Blender .blend hard-gate auditor
-    └── test_audit_newton_physics.py                     # 23 positive/negative unit tests (including headless Blender & adversarial regression)
+    └── test_audit_newton_physics.py                     # 27 positive/negative unit tests (including headless Blender & adversarial regression)
 ```
 
 ---
@@ -115,7 +115,7 @@ Clone or symlink this repository into your agent's `skills/hard-scifi-physics-vf
 ```bash
 set -euo pipefail
 
-# 1. Run all 23 unit tests (zero external dependencies; auto-runs Blender .blend & adversarial tests if Blender 5.x is installed)
+# 1. Run all 27 unit tests (zero external dependencies; auto-runs Blender .blend & adversarial tests if Blender 5.x is installed)
 python scripts/test_audit_newton_physics.py -v
 
 # 2. Solve 6-DoF rigid-body thruster allocation commands (separate stage output)

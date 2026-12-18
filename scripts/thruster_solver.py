@@ -785,12 +785,20 @@ def _main() -> int:
         positions = [f["pos"] for f in f_list]
         quats = [f["quat_wxyz"] for f in f_list]
         frames = [int(f.get("frame", idx + 1)) for idx, f in enumerate(f_list)]
-        times_s = [float(f["time_s"]) for f in f_list] if all("time_s" in f for f in f_list) else None
+        has_t = [f.get("time_s") is not None for f in f_list]
+        if any(has_t) and not all(has_t):
+            raise ValueError(
+                "Partial time_s specification across frames; provide time_s on every frame or omit it completely."
+            )
+        times_s = [float(f["time_s"]) for f in f_list] if all(has_t) and f_list else None
     else:
         positions = payload["positions"]
         quats = payload["quats_wxyz"]
         frames = payload.get("frames_idx")
-        times_s = payload.get("times_s")
+        raw_times = payload.get("times_s")
+        if raw_times is not None and any(t is None for t in raw_times):
+            raise ValueError("times_s cannot contain null/None entries.")
+        times_s = raw_times
 
     mass_kg = float(payload.get("mass_kg", 12000.0))
     inertia = payload.get("inertia_kgm2", [55000.0, 18000.0, 65000.0])

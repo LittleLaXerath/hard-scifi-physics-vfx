@@ -235,6 +235,8 @@ def compute_kinematics(
     frames: List[Dict[str, Any]],
     fps: float,
     times: Optional[List[float]] = None,
+    *,
+    ignore_provided: bool = False,
 ) -> Tuple[List[Tuple[float, float, float]], List[Tuple[float, float, float]]]:
     """Compute per-frame velocity and acceleration via exact non-uniform 2nd-order finite differences."""
     n = len(frames)
@@ -247,7 +249,7 @@ def compute_kinematics(
 
     velocities: List[Tuple[float, float, float]] = []
     for i in range(n):
-        if "vel" in frames[i] and frames[i]["vel"] is not None:
+        if (not ignore_provided) and "vel" in frames[i] and frames[i]["vel"] is not None:
             velocities.append(tuple(float(c) for c in frames[i]["vel"]))
         elif n == 1:
             velocities.append((0.0, 0.0, 0.0))
@@ -266,7 +268,7 @@ def compute_kinematics(
 
     accels: List[Tuple[float, float, float]] = []
     for i in range(n):
-        if "acc" in frames[i] and frames[i]["acc"] is not None:
+        if (not ignore_provided) and "acc" in frames[i] and frames[i]["acc"] is not None:
             accels.append(tuple(float(c) for c in frames[i]["acc"]))
         elif n < 3:
             accels.append((0.0, 0.0, 0.0))
@@ -404,7 +406,37 @@ def audit_crafts(
             )
             continue
 
-        velocities, accels = compute_kinematics(frames, fps, times=times)
+        kin_source = str(craft.get("kinematics_source", "positions")).lower()
+        vel_pos, acc_pos = compute_kinematics(frames, fps, times=times, ignore_provided=True)
+        if kin_source == "measured" or bool(craft.get("trust_provided_kinematics", False)):
+            velocities, accels = compute_kinematics(frames, fps, times=times, ignore_provided=False)
+        else:
+            # Verify any externally provided vel/acc agrees with position trajectory; use position-derived kinematics authoritatively.
+            bad_kin_msgs: List[Tuple[int, str]] = []
+            for idx_k, sample in enumerate(frames):
+                is_interior = (0 < idx_k < len(frames) - 1)
+                if sample.get("vel") is not None and is_interior:
+                    v_prov = tuple(float(c) for c in sample["vel"])
+                    dv = v_norm(v_sub(v_prov, vel_pos[idx_k]))
+                    tol_v = max(2.0, 0.25 * v_norm(vel_pos[idx_k]))
+                    if dv > tol_v:
+                        bad_kin_msgs.append((frame_nums[idx_k], f"vel mismatch {dv:.2f} m/s (provided={v_norm(v_prov):.2f}, pos_derived={v_norm(vel_pos[idx_k]):.2f})"))
+                if sample.get("acc") is not None and is_interior:
+                    a_prov = tuple(float(c) for c in sample["acc"])
+                    da = v_norm(v_sub(a_prov, acc_pos[idx_k]))
+                    tol_a = max(2.0, 0.25 * v_norm(acc_pos[idx_k]))
+                    if da > tol_a:
+                        bad_kin_msgs.append((frame_nums[idx_k], f"acc mismatch {da:.2f} m/s^2 (provided={v_norm(a_prov):.2f}, pos_derived={v_norm(acc_pos[idx_k]):.2f})"))
+            if bad_kin_msgs:
+                add_violation(
+                    violations,
+                    "KINEMATICS_CONSISTENCY_VIOLATION",
+                    name,
+                    f"Craft '{name}' supplied vel/acc contradicts position trajectory at F{bad_kin_msgs[0][0]} ({bad_kin_msgs[0][1]}; {len(bad_kin_msgs)} mismatch(es)).",
+                    frame=bad_kin_msgs[0][0],
+                    details={"mismatch_count": len(bad_kin_msgs), "first_mismatch": bad_kin_msgs[0][1]},
+                )
+            velocities, accels = vel_pos, acc_pos
         g_limit = _craft_g_limit(craft, thr)
         jerk_limit = float(craft.get("max_jerk_gps", thr["jerk_spike_gps"]))
 
@@ -539,10 +571,32 @@ def audit_ordnance(
     max_muzzle_err = 0.0
     max_impact_err = 0.0
     checked = 0
+    skipped = 0
 
-    for item in items:
+    for idx_ord, item in enumerate(items):
+        oid = str(item.get("id", f"ordnance_{idx_ord + 1}"))
+        has_verifiable = bool(
+            item.get("trajectory")
+            or item.get("muzzle_world_at_launch") is not None
+            or item.get("target_hit_pos") is not None
+            or item.get("impact_surface_error_m") is not None
+            or item.get("target_surface_nearest") is not None
+            or item.get("target_surface_normal") is not None
+            or item.get("explosion_triggered") is not None
+            or item.get("impact_frame") is not None
+            or item.get("fx_first_frame") is not None
+            or item.get("fx_frames")
+        )
+        if not has_verifiable:
+            skipped += 1
+            add_violation(
+                violations,
+                "EMPTY_ORDNANCE_RECORD",
+                oid,
+                f"Ordnance entry '{oid}' contains no verifiable trajectory, launch, impact, or FX fields.",
+            )
+            continue
         checked += 1
-        oid = str(item.get("id", f"ordnance_{checked}"))
         wtype = str(item.get("weapon_type", "rocket")).lower()
         fwd_axis = str(item.get("forward_axis", default_fwd_axis))
         traj = item.get("trajectory", [])
@@ -731,7 +785,9 @@ def audit_ordnance(
             )
 
     return {
+        "ordnance_requested": len(items),
         "ordnance_checked": checked,
+        "ordnance_skipped": skipped,
         "max_muzzle_offset_m": round(max_muzzle_err, 4),
         "max_cone_angle_deg": round(max_cone_seen, 3),
         "max_crab_angle_deg": round(max_crab_seen, 3),
@@ -745,13 +801,25 @@ def audit_environment_checks(
     violations: List[Dict[str, Any]],
 ) -> Dict[str, Any]:
     clearances = data.get("clearances", [])
+    clearances_executed = 0
+    clearances_skipped = 0
     min_clearance_seen: Optional[float] = None
     for item in clearances:
         pair = item.get("pair", ["A", "B"])
         label = f"{pair[0]}<->{pair[1]}"
+        if bool(item.get("empty_frame_scope", False)):
+            clearances_skipped += 1
+            add_violation(
+                violations,
+                "EMPTY_CLEARANCE_SCOPE",
+                label,
+                f"Clearance pair '{label}' evaluated 0 frames (explicit frame filter did not match any audited frame).",
+            )
+            continue
         raw_dist = item.get("min_distance_m")
         raw_req = item.get("required_clearance_m", thr["min_clearance_m"])
         if not _is_finite_num(raw_dist) or not _is_finite_num(raw_req):
+            clearances_skipped += 1
             add_violation(
                 violations,
                 "NON_FINITE_TELEMETRY",
@@ -760,6 +828,7 @@ def audit_environment_checks(
                 frame=item.get("frame"),
             )
             continue
+        clearances_executed += 1
         dist = float(raw_dist)
         req = float(raw_req)
         contained = bool(item.get("contained", False))
@@ -779,9 +848,12 @@ def audit_environment_checks(
             )
 
     zerog_items = data.get("zerog_vfx", [])
-    for dom in zerog_items:
-        dname = str(dom.get("name", "vdb_domain"))
+    zerog_executed = 0
+    zerog_skipped = 0
+    for idx_z, dom in enumerate(zerog_items):
+        dname = str(dom.get("name", f"vdb_domain_{idx_z + 1}"))
         if bool(dom.get("missing_fluid_domain_modifier", False)):
+            zerog_skipped += 1
             add_violation(
                 violations,
                 "MISSING_FLUID_DOMAIN_MODIFIER",
@@ -789,10 +861,22 @@ def audit_environment_checks(
                 f"Configured fluid domain '{dname}' has no Blender FLUID DOMAIN modifier.",
             )
             continue
-        raw_g = dom.get("gravity_weight", 0.0)
-        raw_bd = dom.get("buoyancy_density", 0.0)
-        raw_bh = dom.get("buoyancy_heat", 0.0)
+        missing_zkeys = [k for k in ("gravity_weight", "buoyancy_density", "buoyancy_heat") if dom.get(k) is None]
+        if missing_zkeys:
+            zerog_skipped += 1
+            add_violation(
+                violations,
+                "INCOMPLETE_ZEROG_RECORD",
+                dname,
+                f"Zero-G domain '{dname}' is missing required parameter(s): {missing_zkeys}.",
+                details={"missing_fields": missing_zkeys},
+            )
+            continue
+        raw_g = dom["gravity_weight"]
+        raw_bd = dom["buoyancy_density"]
+        raw_bh = dom["buoyancy_heat"]
         if not (_is_finite_num(raw_g) and _is_finite_num(raw_bd) and _is_finite_num(raw_bh)):
+            zerog_skipped += 1
             add_violation(
                 violations,
                 "NON_FINITE_TELEMETRY",
@@ -800,6 +884,7 @@ def audit_environment_checks(
                 f"Zero-G domain '{dname}' contains non-finite fluid parameters.",
             )
             continue
+        zerog_executed += 1
         g_w = float(raw_g)
         b_d = float(raw_bd)
         b_h = float(raw_bh)
@@ -813,16 +898,20 @@ def audit_environment_checks(
             )
 
     sym_items = data.get("symmetry_checks", [])
-    for sym in sym_items:
-        sname = str(sym.get("name", "hull"))
+    sym_executed = 0
+    sym_skipped = 0
+    for idx_s, sym in enumerate(sym_items):
+        sname = str(sym.get("name", f"hull_{idx_s + 1}"))
         raw_tol = sym.get("tolerance_m", thr["symmetry_max_gap_m"])
         if not _is_finite_num(raw_tol):
+            sym_skipped += 1
             add_violation(violations, "NON_FINITE_TELEMETRY", sname, f"Symmetry check '{sname}' has non-finite tolerance_m={raw_tol!r}.")
             continue
         tol = float(raw_tol)
         unmatched = int(sym.get("unmatched_points", 0))
         sample_cnt = sym.get("sample_count")
         if unmatched > 0 or sample_cnt == 0 or sym.get("max_gap_m") is None:
+            sym_skipped += 1
             add_violation(
                 violations,
                 "ASYMMETRIC_HULL_GAP",
@@ -841,8 +930,10 @@ def audit_environment_checks(
             )
             continue
         if not _is_finite_num(sym["max_gap_m"]):
+            sym_skipped += 1
             add_violation(violations, "NON_FINITE_TELEMETRY", sname, f"Symmetry check '{sname}' has non-finite max_gap_m.")
             continue
+        sym_executed += 1
         max_gap = float(sym["max_gap_m"])
         if max_gap > tol:
             add_violation(
@@ -878,10 +969,16 @@ def audit_environment_checks(
             )
 
     return {
-        "clearance_pairs_checked": len(clearances),
+        "clearance_pairs_requested": len(clearances),
+        "clearance_pairs_checked": clearances_executed,
+        "clearance_pairs_skipped": clearances_skipped,
         "min_clearance_seen_m": round(min_clearance_seen, 4) if min_clearance_seen is not None else None,
-        "zerog_domains_checked": len(zerog_items),
-        "symmetry_checked": len(sym_items),
+        "zerog_domains_requested": len(zerog_items),
+        "zerog_domains_checked": zerog_executed,
+        "zerog_domains_skipped": zerog_skipped,
+        "symmetry_requested": len(sym_items),
+        "symmetry_checked": sym_executed,
+        "symmetry_skipped": sym_skipped,
         "opening_state_checked": opening_checked,
     }
 
@@ -1362,14 +1459,32 @@ def audit_threat_triggered_evasion(
 
     total_windows = 0
     threatless_windows = 0
+    executed_segments = 0
+    skipped_segments = 0
 
     for chk in checks:
         cname = str(chk.get("craft", "unnamed_craft"))
         c_frames_map = craft_lookup.get(cname, {})
         craft_obj = next((c for c in data.get("crafts", []) if c.get("name") == cname), None)
-        fwd_axis = str(chk.get("forward_axis", craft_obj.get("forward_axis", default_fwd_axis) if craft_obj else default_fwd_axis))
-        raw_frames = craft_obj.get("frames", []) if craft_obj else []
+        if craft_obj is None:
+            skipped_segments += 1
+            add_violation(
+                violations,
+                "UNRESOLVED_CRAFT_REFERENCE",
+                cname,
+                f"Threat-triggered evasion check references unknown craft '{cname}' (not present in crafts).",
+            )
+            continue
+        fwd_axis = str(chk.get("forward_axis", craft_obj.get("forward_axis", default_fwd_axis)))
+        raw_frames = craft_obj.get("frames", [])
         if not raw_frames:
+            skipped_segments += 1
+            add_violation(
+                violations,
+                "EMPTY_EVASION_SCOPE",
+                cname,
+                f"Threat-triggered evasion check for craft '{cname}' has 0 trajectory frames.",
+            )
             continue
 
         fr_range = chk.get("frame_range")
@@ -1379,7 +1494,15 @@ def audit_threat_triggered_evasion(
         else:
             eval_frames = list(raw_frames)
         if not eval_frames:
+            skipped_segments += 1
+            add_violation(
+                violations,
+                "EMPTY_EVASION_SCOPE",
+                cname,
+                f"Threat-triggered evasion check for craft '{cname}' matched 0 frames in range {fr_range}.",
+            )
             continue
+        executed_segments += 1
 
         # In zero-G space there is no universal horizon: holding a steady constant bank
         # with near-zero roll angular velocity and near-zero lateral G is inertial cruise,
@@ -1547,7 +1670,9 @@ def audit_threat_triggered_evasion(
                 )
 
     return {
-        "segments_checked": len(checks),
+        "segments_requested": len(checks),
+        "segments_checked": executed_segments,
+        "segments_skipped": skipped_segments,
         "maneuver_windows_checked": total_windows,
         "threatless_windows": threatless_windows,
     }
@@ -1665,11 +1790,34 @@ def audit_muzzle_back_penetration(
             )
 
     clips = data.get("muzzle_clips", data.get("muzzle_flashes", []))
+    clips_skipped = 0
     for idx_c, clip in enumerate(clips):
-        checked += 1
         cname = str(clip.get("name", f"muzzle_clip_{idx_c + 1}"))
         fnum = clip.get("frame")
-        if clip.get("s_tail") is not None and float(clip["s_tail"]) < -1e-4:
+        has_stail = clip.get("s_tail") is not None
+        has_local_y = clip.get("min_local_y") is not None
+        if not has_stail and not has_local_y:
+            clips_skipped += 1
+            add_violation(
+                violations,
+                "INCOMPLETE_MUZZLE_CLIP",
+                cname,
+                f"Muzzle clip entry '{cname}' has neither 's_tail' nor 'min_local_y' measurement.",
+                frame=fnum,
+            )
+            continue
+        if (has_stail and not _is_finite_num(clip["s_tail"])) or (has_local_y and not _is_finite_num(clip["min_local_y"])):
+            clips_skipped += 1
+            add_violation(
+                violations,
+                "NON_FINITE_TELEMETRY",
+                cname,
+                f"Muzzle clip entry '{cname}' contains non-finite clipping measurement.",
+                frame=fnum,
+            )
+            continue
+        checked += 1
+        if has_stail and float(clip["s_tail"]) < -1e-4:
             pen = -float(clip["s_tail"])
             worst_penetration = max(worst_penetration, pen)
             add_violation(
@@ -1679,7 +1827,7 @@ def audit_muzzle_back_penetration(
                 f"Muzzle clip '{cname}' s_tail={float(clip['s_tail']):.3f} m < 0 at F{fnum}.",
                 frame=fnum,
             )
-        elif clip.get("min_local_y") is not None:
+        if has_local_y:
             safe_lim = float(clip.get("min_safe_local_y", 0.0))
             y_val = float(clip["min_local_y"])
             if y_val < safe_lim - tol:
@@ -1695,7 +1843,9 @@ def audit_muzzle_back_penetration(
                 )
 
     return {
+        "items_requested": checked + clips_skipped,
         "items_checked": checked,
+        "items_skipped": clips_skipped,
         "worst_penetration_m": round(worst_penetration, 4),
     }
 
@@ -1788,13 +1938,27 @@ def audit_impact_causality(
                 )
 
     events = data.get("impact_events", data.get("vfx_events", []))
+    skipped_events = 0
     for idx_e, ev in enumerate(events):
         if bool(ev.get("preexisting", False)):
             continue
-        checked += 1
         ename = str(ev.get("name", ev.get("id", f"impact_event_{idx_e + 1}")))
+        if bool(ev.get("scene_object_never_visible", False)):
+            skipped_events += 1
+            add_violation(
+                violations,
+                "BOUND_VFX_NEVER_VISIBLE",
+                ename,
+                (
+                    f"Impact VFX '{ename}' bound to Blender object '{ev.get('object')}' "
+                    f"was hidden (hide_render=True) across all audited frames."
+                ),
+                details={"object": ev.get("object"), "impact_frame": ev.get("impact_frame")},
+            )
+            continue
         ev_f, ev_conflicts = _inspect_fx_timing(ev, include_frame_key=True)
         if ev_f is None:
+            skipped_events += 1
             add_violation(
                 violations,
                 "INVALID_IMPACT_EVENT",
@@ -1802,6 +1966,7 @@ def audit_impact_causality(
                 f"Impact VFX event '{ename}' has no valid frame / fx_first_frame / fx_frames.",
             )
             continue
+        checked += 1
         for cmsg in ev_conflicts:
             conflict_count += 1
             add_violation(
@@ -1883,7 +2048,9 @@ def audit_impact_causality(
             )
 
     return {
+        "events_requested": checked + skipped_events,
         "events_checked": checked,
+        "events_skipped": skipped_events,
         "premature_detonations": premature_count,
         "unattributed_vfx": unattributed_count,
         "timing_conflicts": conflict_count,
@@ -1953,20 +2120,99 @@ def run_audit(data: Dict[str, Any]) -> Dict[str, Any]:
     )
     causality_summary = audit_impact_causality(data, violations)
 
-    domain_counts = {
-        "crafts": len(craft_summaries),
-        "ordnance": int(ordnance_summary["ordnance_checked"]),
-        "clearances": int(env_summary["clearance_pairs_checked"]),
-        "zerog_vfx": int(env_summary["zerog_domains_checked"]),
-        "symmetry": int(env_summary["symmetry_checked"]),
-        "opening_state": int(env_summary.get("opening_state_checked", 0)),
-        "thruster_allocation": int(thruster_summary["crafts_checked"]),
-        "threat_triggered_evasion": int(evasion_summary["segments_checked"]),
-        "muzzle_back_penetration": int(muzzle_summary["items_checked"]),
-        "impact_causality": int(causality_summary["events_checked"]),
+    domain_details = {
+        "crafts": {
+            "requested": len(raw_crafts),
+            "executed": len(craft_summaries),
+            "skipped": max(0, len(raw_crafts) - len(craft_summaries)),
+        },
+        "ordnance": {
+            "requested": int(ordnance_summary.get("ordnance_requested", len(ordnance_items))),
+            "executed": int(ordnance_summary["ordnance_checked"]),
+            "skipped": int(ordnance_summary.get("ordnance_skipped", 0)),
+        },
+        "clearances": {
+            "requested": int(env_summary.get("clearance_pairs_requested", env_summary["clearance_pairs_checked"])),
+            "executed": int(env_summary["clearance_pairs_checked"]),
+            "skipped": int(env_summary.get("clearance_pairs_skipped", 0)),
+        },
+        "zerog_vfx": {
+            "requested": int(env_summary.get("zerog_domains_requested", env_summary["zerog_domains_checked"])),
+            "executed": int(env_summary["zerog_domains_checked"]),
+            "skipped": int(env_summary.get("zerog_domains_skipped", 0)),
+        },
+        "symmetry": {
+            "requested": int(env_summary.get("symmetry_requested", env_summary["symmetry_checked"])),
+            "executed": int(env_summary["symmetry_checked"]),
+            "skipped": int(env_summary.get("symmetry_skipped", 0)),
+        },
+        "opening_state": {
+            "requested": int(env_summary.get("opening_state_checked", 0)),
+            "executed": int(env_summary.get("opening_state_checked", 0)),
+            "skipped": 0,
+        },
+        "thruster_allocation": {
+            "requested": int(thruster_summary.get("crafts_requested", thruster_summary["crafts_checked"])),
+            "executed": int(thruster_summary["crafts_checked"]),
+            "skipped": max(
+                0,
+                int(thruster_summary.get("crafts_requested", thruster_summary["crafts_checked"]))
+                - int(thruster_summary["crafts_checked"]),
+            ),
+        },
+        "threat_triggered_evasion": {
+            "requested": int(evasion_summary.get("segments_requested", evasion_summary["segments_checked"])),
+            "executed": int(evasion_summary["segments_checked"]),
+            "skipped": int(evasion_summary.get("segments_skipped", 0)),
+        },
+        "muzzle_back_penetration": {
+            "requested": int(muzzle_summary.get("items_requested", muzzle_summary["items_checked"])),
+            "executed": int(muzzle_summary["items_checked"]),
+            "skipped": int(muzzle_summary.get("items_skipped", 0)),
+        },
+        "impact_causality": {
+            "requested": int(causality_summary.get("events_requested", causality_summary["events_checked"])),
+            "executed": int(causality_summary["events_checked"]),
+            "skipped": int(causality_summary.get("events_skipped", 0)),
+        },
     }
+    domain_counts = {k: v["executed"] for k, v in domain_details.items()}
     audited_domains = [k for k, cnt in domain_counts.items() if cnt > 0]
     total_executed = sum(domain_counts.values())
+    total_skipped = sum(v["skipped"] for v in domain_details.values())
+
+    env_any_executed = (
+        domain_counts["clearances"] > 0
+        or domain_counts["zerog_vfx"] > 0
+        or domain_counts["symmetry"] > 0
+    )
+    core_domain_status = {
+        "crafts": domain_counts["crafts"] > 0,
+        "ordnance": domain_counts["ordnance"] > 0,
+        "thruster_allocation": domain_counts["thruster_allocation"] > 0,
+        "threat_triggered_evasion": domain_counts["threat_triggered_evasion"] > 0,
+        "muzzle_back_penetration": domain_counts["muzzle_back_penetration"] > 0,
+        "impact_causality": domain_counts["impact_causality"] > 0,
+        "environment": env_any_executed,
+    }
+    missing_core_domains = [k for k, ok in core_domain_status.items() if not ok]
+
+    required_domains = data.get("required_domains") or meta.get("required_domains")
+    missing_required: List[str] = []
+    if isinstance(required_domains, list) and required_domains:
+        for req_d in required_domains:
+            rd = str(req_d)
+            ok = core_domain_status[rd] if rd in core_domain_status else (domain_counts.get(rd, 0) > 0)
+            if not ok:
+                missing_required.append(rd)
+        if missing_required:
+            add_violation(
+                violations,
+                "MISSING_REQUIRED_AUDIT_DOMAIN",
+                "root",
+                f"Required audit domain(s) had 0 executed checks: {missing_required}.",
+                details={"missing_required_domains": missing_required},
+            )
 
     if total_executed == 0 and not violations:
         add_violation(
@@ -1981,14 +2227,13 @@ def run_audit(data: Dict[str, Any]) -> Dict[str, Any]:
 
     coverage = {
         "total_checks_executed": total_executed,
+        "total_checks_skipped": total_skipped,
         "audited_domains": audited_domains,
-        "partial_audit": len(audited_domains) < 7,
+        "missing_core_domains": missing_core_domains,
+        "partial_audit": (len(missing_required) > 0) if (isinstance(required_domains, list) and required_domains) else (len(missing_core_domains) > 0),
+        "domains": domain_details,
         "counts": domain_counts,
-        "requests": {
-            "crafts": len(raw_crafts),
-            "ordnance": len(ordnance_items),
-            "thruster_allocation": int(thruster_summary.get("crafts_requested", thruster_summary["crafts_checked"])),
-        },
+        "requests": {k: v["requested"] for k, v in domain_details.items()},
     }
 
     status = "PASS" if not violations else "FAIL"
@@ -2059,6 +2304,63 @@ def _point_inside_closed_bvh(point: Any, bvh: Any) -> bool:
     return odd_votes >= 2
 
 
+def _mesh_connected_components(bm: Any) -> List[Tuple[Any, bool, List[int]]]:
+    """Decompose BMesh into edge-connected islands: returns (sample_vert_co, is_closed, face_indices)."""
+    bm.verts.ensure_lookup_table()
+    bm.edges.ensure_lookup_table()
+    bm.faces.ensure_lookup_table()
+    visited_v: set[int] = set()
+    components: List[Tuple[Any, bool, List[int]]] = []
+    for start_v in bm.verts:
+        if start_v.index in visited_v:
+            continue
+        stack = [start_v]
+        visited_v.add(start_v.index)
+        comp_verts = []
+        comp_edge_ids: set[int] = set()
+        comp_face_ids: set[int] = set()
+        has_open_edge = False
+        while stack:
+            v = stack.pop()
+            comp_verts.append(v)
+            for e in v.link_edges:
+                if e.index not in comp_edge_ids:
+                    comp_edge_ids.add(e.index)
+                    if len(e.link_faces) < 2:
+                        has_open_edge = True
+                nv = e.other_vert(v)
+                if nv.index not in visited_v:
+                    visited_v.add(nv.index)
+                    stack.append(nv)
+            for f in v.link_faces:
+                comp_face_ids.add(f.index)
+        is_closed = (len(comp_face_ids) >= 4 and len(comp_edge_ids) >= 6 and not has_open_edge)
+        components.append((comp_verts[0].co.copy(), is_closed, sorted(comp_face_ids)))
+    return components
+
+
+def _closed_submesh_bvh(bm: Any, full_bvh: Any, components: List[Tuple[Any, bool, List[int]]]) -> Tuple[Any, Optional[Any]]:
+    """Return (bvh_of_closed_components, temp_bm_to_free_or_None)."""
+    closed_comps = [c for c in components if c[1]]
+    if not closed_comps:
+        return None, None
+    if len(closed_comps) == len(components):
+        return full_bvh, None
+    import bmesh
+    from mathutils.bvhtree import BVHTree
+
+    keep_faces: set[int] = set()
+    for _, _, fids in closed_comps:
+        keep_faces.update(fids)
+    bm_closed = bm.copy()
+    bm_closed.faces.ensure_lookup_table()
+    del_faces = [f for f in bm_closed.faces if f.index not in keep_faces]
+    if del_faces:
+        bmesh.ops.delete(bm_closed, geom=del_faces, context="FACES")
+    bvh_closed = BVHTree.FromBMesh(bm_closed)
+    return bvh_closed, bm_closed
+
+
 def _exact_mesh_clearance(
     bm_a: Any,
     bvh_a: Any,
@@ -2067,15 +2369,31 @@ def _exact_mesh_clearance(
     *,
     allow_containment: bool = False,
 ) -> Tuple[float, bool, bool]:
-    """Compute exact minimum 3D surface clearance (vertex-face + edge-edge + closed-solid containment)."""
+    """Compute exact minimum 3D surface clearance (vertex-face + edge-edge + multi-component closed-solid containment)."""
     if bvh_a.overlap(bvh_b):
         return 0.0, True, False
 
     if not allow_containment:
-        if _is_closed_mesh(bm_b) and len(bm_a.verts) > 0 and _point_inside_closed_bvh(bm_a.verts[0].co, bvh_b):
-            return 0.0, True, True
-        if _is_closed_mesh(bm_a) and len(bm_b.verts) > 0 and _point_inside_closed_bvh(bm_b.verts[0].co, bvh_a):
-            return 0.0, True, True
+        comps_a = _mesh_connected_components(bm_a)
+        comps_b = _mesh_connected_components(bm_b)
+        bvh_b_closed, tmp_bm_b = _closed_submesh_bvh(bm_b, bvh_b, comps_b)
+        try:
+            if bvh_b_closed is not None:
+                for sample_co, _, _ in comps_a:
+                    if _point_inside_closed_bvh(sample_co, bvh_b_closed):
+                        return 0.0, True, True
+        finally:
+            if tmp_bm_b is not None:
+                tmp_bm_b.free()
+        bvh_a_closed, tmp_bm_a = _closed_submesh_bvh(bm_a, bvh_a, comps_a)
+        try:
+            if bvh_a_closed is not None:
+                for sample_co, _, _ in comps_b:
+                    if _point_inside_closed_bvh(sample_co, bvh_a_closed):
+                        return 0.0, True, True
+        finally:
+            if tmp_bm_a is not None:
+                tmp_bm_a.free()
 
     best_d = float("inf")
     # 1) Upper bound from vertices, edge midpoints, and face centers -> opponent BVH
@@ -2167,7 +2485,18 @@ def extract_telemetry_from_blender(blend_path: Path, config: Dict[str, Any]) -> 
     craft_missing_props: Dict[str, set[str]] = {c["name"]: set() for c in craft_cfgs}
 
     clearance_cfgs = config.get("clearance_pairs", [])
-    sampled_frames = list(range(frame_start, frame_end + 1, step))
+    base_sampled_frames = list(range(frame_start, frame_end + 1, step))
+    base_frame_set = set(base_sampled_frames)
+
+    # Always include explicitly specified clearance frames even when step > 1!
+    explicit_extra_frames: set[int] = set()
+    for pcfg in clearance_cfgs:
+        wf = pcfg.get("frames")
+        if isinstance(wf, list):
+            for f_req in wf:
+                explicit_extra_frames.add(int(f_req))
+    all_eval_frames = sorted(base_frame_set | explicit_extra_frames)
+    pair_eval_counts: List[int] = [0] * len(clearance_cfgs)
 
     # Optional scene-verified VFX visibility for impact_events that name a Blender object
     event_obj_visible_frames: Dict[int, List[int]] = {}
@@ -2175,80 +2504,86 @@ def extract_telemetry_from_blender(blend_path: Path, config: Dict[str, Any]) -> 
         if isinstance(ev_cfg, dict) and ev_cfg.get("object"):
             event_obj_visible_frames[idx_ev] = []
 
-    for fnum in sampled_frames:
+    for fnum in all_eval_frames:
         scene.frame_set(fnum)
         depsgraph = bpy.context.evaluated_depsgraph_get()
-        for ccfg in craft_cfgs:
-            cname = ccfg["name"]
-            obj = bpy.data.objects.get(cname)
-            if obj is None:
-                raise KeyError(f"Craft object '{cname}' not found in {blend_path}.")
-            eo = obj.evaluated_get(depsgraph)
-            mw = eo.matrix_world
-            q = mw.to_quaternion()
-            entry: Dict[str, Any] = {
-                "frame": fnum,
-                "pos": [mw.translation.x, mw.translation.y, mw.translation.z],
-                "quat_wxyz": [q.w, q.x, q.y, q.z],
-            }
-            t_prop = ccfg.get("throttle_prop")
-            if t_prop:
-                if t_prop in eo:
-                    entry["throttle"] = float(eo[t_prop])
-                else:
-                    craft_missing_props[cname].add(str(t_prop))
-            r_prop = ccfg.get("retro_prop")
-            if r_prop:
-                if r_prop in eo:
-                    entry["retro_active"] = bool(eo[r_prop])
-                else:
-                    craft_missing_props[cname].add(str(r_prop))
-            u_props = ccfg.get("thruster_props")
-            if isinstance(u_props, dict):
-                u_vals: Dict[str, float] = {}
-                for t_name, p_name in u_props.items():
-                    if p_name in eo:
-                        u_vals[t_name] = float(eo[p_name])
-                    else:
-                        craft_missing_u[cname][str(t_name)] = str(p_name)
-                entry["thruster_u"] = u_vals
-            craft_frames[cname].append(entry)
+        in_base = fnum in base_frame_set
 
-        for idx_ev, vis_list in event_obj_visible_frames.items():
-            ev_obj_name = telemetry["impact_events"][idx_ev]["object"]
-            ev_obj = bpy.data.objects.get(ev_obj_name)
-            if ev_obj is None:
-                raise KeyError(f"Impact event object '{ev_obj_name}' not found in {blend_path}.")
-            if not ev_obj.evaluated_get(depsgraph).hide_render:
-                vis_list.append(fnum)
-
-        for mcfg in config.get("muzzle_clip_objects", []):
-            f0, f1 = mcfg.get("frame_range", [frame_start, frame_end])
-            if not (int(f0) <= fnum <= int(f1)):
-                continue
-            m_obj = bpy.data.objects.get(mcfg["object"])
-            c_obj = bpy.data.objects.get(mcfg["craft"])
-            if m_obj is None or c_obj is None:
-                raise KeyError(f"Muzzle clip objects '{mcfg['object']}', '{mcfg['craft']}' not found.")
-            eo_m = m_obj.evaluated_get(depsgraph)
-            if eo_m.hide_render:
-                continue
-            inv_c = c_obj.evaluated_get(depsgraph).matrix_world.inverted()
-            xform = inv_c @ eo_m.matrix_world
-            me_m = eo_m.to_mesh()
-            if len(me_m.vertices) > 0:
-                min_y = min((xform @ v.co).y for v in me_m.vertices)
-                telemetry["muzzle_clips"].append({
-                    "name": mcfg["object"],
+        if in_base:
+            for ccfg in craft_cfgs:
+                cname = ccfg["name"]
+                obj = bpy.data.objects.get(cname)
+                if obj is None:
+                    raise KeyError(f"Craft object '{cname}' not found in {blend_path}.")
+                eo = obj.evaluated_get(depsgraph)
+                mw = eo.matrix_world
+                q = mw.to_quaternion()
+                entry: Dict[str, Any] = {
                     "frame": fnum,
-                    "min_local_y": float(min_y),
-                    "min_safe_local_y": float(mcfg.get("min_safe_local_y", 0.0)),
-                })
-            eo_m.to_mesh_clear()
+                    "pos": [mw.translation.x, mw.translation.y, mw.translation.z],
+                    "quat_wxyz": [q.w, q.x, q.y, q.z],
+                }
+                t_prop = ccfg.get("throttle_prop")
+                if t_prop:
+                    if t_prop in eo:
+                        entry["throttle"] = float(eo[t_prop])
+                    else:
+                        craft_missing_props[cname].add(str(t_prop))
+                r_prop = ccfg.get("retro_prop")
+                if r_prop:
+                    if r_prop in eo:
+                        entry["retro_active"] = bool(eo[r_prop])
+                    else:
+                        craft_missing_props[cname].add(str(r_prop))
+                u_props = ccfg.get("thruster_props")
+                if isinstance(u_props, dict):
+                    u_vals: Dict[str, float] = {}
+                    for t_name, p_name in u_props.items():
+                        if p_name in eo:
+                            u_vals[t_name] = float(eo[p_name])
+                        else:
+                            craft_missing_u[cname][str(t_name)] = str(p_name)
+                    entry["thruster_u"] = u_vals
+                craft_frames[cname].append(entry)
 
-        for pcfg in clearance_cfgs:
+            for idx_ev, vis_list in event_obj_visible_frames.items():
+                ev_obj_name = telemetry["impact_events"][idx_ev]["object"]
+                ev_obj = bpy.data.objects.get(ev_obj_name)
+                if ev_obj is None:
+                    raise KeyError(f"Impact event object '{ev_obj_name}' not found in {blend_path}.")
+                if not ev_obj.evaluated_get(depsgraph).hide_render:
+                    vis_list.append(fnum)
+
+            for mcfg in config.get("muzzle_clip_objects", []):
+                f0, f1 = mcfg.get("frame_range", [frame_start, frame_end])
+                if not (int(f0) <= fnum <= int(f1)):
+                    continue
+                m_obj = bpy.data.objects.get(mcfg["object"])
+                c_obj = bpy.data.objects.get(mcfg["craft"])
+                if m_obj is None or c_obj is None:
+                    raise KeyError(f"Muzzle clip objects '{mcfg['object']}', '{mcfg['craft']}' not found.")
+                eo_m = m_obj.evaluated_get(depsgraph)
+                if eo_m.hide_render:
+                    continue
+                inv_c = c_obj.evaluated_get(depsgraph).matrix_world.inverted()
+                xform = inv_c @ eo_m.matrix_world
+                me_m = eo_m.to_mesh()
+                if len(me_m.vertices) > 0:
+                    min_y = min((xform @ v.co).y for v in me_m.vertices)
+                    telemetry["muzzle_clips"].append({
+                        "name": mcfg["object"],
+                        "frame": fnum,
+                        "min_local_y": float(min_y),
+                        "min_safe_local_y": float(mcfg.get("min_safe_local_y", 0.0)),
+                    })
+                eo_m.to_mesh_clear()
+
+        for idx_p, pcfg in enumerate(clearance_cfgs):
             watch_frames = pcfg.get("frames")
-            if watch_frames and fnum not in watch_frames:
+            if watch_frames is not None:
+                if fnum not in [int(x) for x in watch_frames]:
+                    continue
+            elif not in_base:
                 continue
             oa = bpy.data.objects.get(pcfg["a"])
             ob = bpy.data.objects.get(pcfg["b"])
@@ -2265,6 +2600,7 @@ def extract_telemetry_from_blender(blend_path: Path, config: Dict[str, Any]) -> 
             )
             bm_a.free()
             bm_b.free()
+            pair_eval_counts[idx_p] += 1
             cl_entry: Dict[str, Any] = {
                 "pair": [pcfg["a"], pcfg["b"]],
                 "frame": fnum,
@@ -2278,11 +2614,22 @@ def extract_telemetry_from_blender(blend_path: Path, config: Dict[str, Any]) -> 
                 cl_entry["required_clearance_m"] = float(pcfg["required_clearance_m"])
             telemetry["clearances"].append(cl_entry)
 
+    for idx_p, pcfg in enumerate(clearance_cfgs):
+        if pair_eval_counts[idx_p] == 0:
+            telemetry["clearances"].append({
+                "pair": [pcfg["a"], pcfg["b"]],
+                "empty_frame_scope": True,
+            })
+
     for idx_ev, vis_list in event_obj_visible_frames.items():
+        ev_dict = dict(telemetry["impact_events"][idx_ev])
+        ev_dict["scene_object_checked"] = True
+        ev_dict["scene_visible_frames"] = list(vis_list)
         if vis_list:
-            ev_dict = dict(telemetry["impact_events"][idx_ev])
             ev_dict["fx_frames"] = vis_list
-            telemetry["impact_events"][idx_ev] = ev_dict
+        else:
+            ev_dict["scene_object_never_visible"] = True
+        telemetry["impact_events"][idx_ev] = ev_dict
 
     for ccfg in craft_cfgs:
         cname = ccfg["name"]

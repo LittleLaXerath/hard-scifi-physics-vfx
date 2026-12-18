@@ -1226,6 +1226,218 @@ bpy.ops.wm.save_as_mainfile(filepath=str(out_path))
             self.assertNotEqual(rc, 0)
             self.assertIn("MISSING_THRUSTER_CHANNELS", {v["code"] for v in rep["violations"]})
 
+    def test_fake_coverage_empty_records_ghost_refs_and_required_domains(self):
+        # 1) Ghost craft reference in evasion_checks -> FAIL with 0 executed, 1 skipped
+        rep_ghost = anp.run_audit({"evasion_checks": [{"craft": "no-such-craft"}]})
+        self.assertEqual(rep_ghost["status"], "FAIL")
+        self.assertEqual(rep_ghost["coverage"]["total_checks_executed"], 0)
+        self.assertEqual(rep_ghost["coverage"]["total_checks_skipped"], 1)
+        self.assertIn("UNRESOLVED_CRAFT_REFERENCE", {v["code"] for v in rep_ghost["violations"]})
+
+        # 2) Blank ordnance / incomplete zerog / fake7 cannot forge partial_audit=False or PASS
+        rep_fake7 = anp.run_audit({
+            "evasion_checks": [{"craft": "no-such-craft"}],
+            "ordnance": [{}],
+            "zerog_vfx": [{}],
+            "muzzle_clips": [{}],
+            "opening_state": {"active_projectiles": 7, "preexisting_impacts": 1},
+            "clearances": [{"min_distance_m": 2.0}],
+            "symmetry_checks": [{"max_gap_m": 0.0}],
+        })
+        self.assertEqual(rep_fake7["status"], "FAIL")
+        self.assertTrue(rep_fake7["coverage"]["partial_audit"])
+        self.assertEqual(rep_fake7["coverage"]["total_checks_executed"], 3)
+        self.assertEqual(rep_fake7["coverage"]["total_checks_skipped"], 4)
+        codes = {v["code"] for v in rep_fake7["violations"]}
+        self.assertIn("EMPTY_ORDNANCE_RECORD", codes)
+        self.assertIn("INCOMPLETE_ZEROG_RECORD", codes)
+        self.assertIn("INCOMPLETE_MUZZLE_CLIP", codes)
+        self.assertIn("UNRESOLVED_CRAFT_REFERENCE", codes)
+
+        # 3) Explicit required_domains blocks PASS when any declared domain is missing
+        rep_req = anp.run_audit({
+            "required_domains": ["crafts", "thruster_allocation"],
+            "clearances": [{"pair": ["A", "B"], "min_distance_m": 5.0}],
+        })
+        self.assertEqual(rep_req["status"], "FAIL")
+        self.assertIn("MISSING_REQUIRED_AUDIT_DOMAIN", {v["code"] for v in rep_req["violations"]})
+
+    def test_partial_time_s_rejected_in_solver_cli_and_auditor(self):
+        solver_script = SCRIPT_DIR / "thruster_solver.py"
+        times = [0.0, 0.01, 0.021, 0.031, 0.042]
+        frames_complete = [
+            {
+                "frame": i + 1,
+                "time_s": t,
+                "pos": [0.0, 0.5 * 120.0 * t * t, 0.0],
+                "quat_wxyz": [1.0, 0.0, 0.0, 0.0],
+            }
+            for i, t in enumerate(times)
+        ]
+        frames_partial = [dict(fr) for fr in frames_complete]
+        del frames_partial[2]["time_s"]
+        base_payload = {
+            "mass_kg": 1.0,
+            "inertia_kgm2": [1.0, 1.0, 1.0],
+            "fps": 24.0,
+            "thrusters": [{"name": "prop", "pos_m": [0, 0, 0], "thrust_dir": [0, 1, 0], "max_force_n": 200.0, "kind": "main"}],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            p_partial = tmp_dir / "partial.json"
+            p_complete = tmp_dir / "complete.json"
+            p_partial.write_text(json.dumps({**base_payload, "frames": frames_partial}), encoding="utf-8")
+            p_complete.write_text(json.dumps({**base_payload, "frames": frames_complete}), encoding="utf-8")
+
+            r_bad = subprocess.run([sys.executable, str(solver_script), "--input", str(p_partial)], capture_output=True, text=True)
+            self.assertNotEqual(r_bad.returncode, 0)
+            self.assertIn("Partial time_s", r_bad.stderr)
+
+            r_ok = subprocess.run([sys.executable, str(solver_script), "--input", str(p_complete)], capture_output=True, text=True)
+            self.assertEqual(r_ok.returncode, 0, msg=r_ok.stderr)
+
+    def test_contradictory_external_acc_override_rejected_and_measured_opt_in(self):
+        times = [0.0, 0.01, 0.021, 0.031, 0.042]
+        frames_bad = [
+            {
+                "frame": i + 1,
+                "time_s": t,
+                "pos": [0.0, 0.5 * 120.0 * t * t, 0.0],
+                "quat_wxyz": [1.0, 0.0, 0.0, 0.0],
+                "acc": [0.0, 0.0, 0.0],  # contradicts 120 m/s^2 displacement trajectory
+            }
+            for i, t in enumerate(times)
+        ]
+        rep_bad = anp.run_audit({"meta": {"fps": 24.0}, "crafts": [{"name": "FakeZeroAcc", "frames": frames_bad}]})
+        self.assertEqual(rep_bad["status"], "FAIL")
+        codes = {v["code"] for v in rep_bad["violations"]}
+        self.assertIn("KINEMATICS_CONSISTENCY_VIOLATION", codes)
+        self.assertIn("MAX_G_EXCEEDED", codes)
+        self.assertAlmostEqual(rep_bad["crafts"]["FakeZeroAcc"]["max_g"], 120.0 / anp.G_STD, places=2)
+
+        # Explicit measured-sensor mode trusts provided acc when explicitly opted in
+        rep_meas = anp.run_audit({
+            "meta": {"fps": 24.0},
+            "crafts": [{"name": "SensorIMU", "kinematics_source": "measured", "frames": frames_bad}],
+        })
+        self.assertEqual(rep_meas["status"], "PASS", msg=json.dumps(rep_meas, indent=2))
+        self.assertEqual(rep_meas["crafts"]["SensorIMU"]["max_g"], 0.0)
+
+    def test_blender_multipart_containment_explicit_frames_and_hidden_vfx(self):
+        if not anp.DEFAULT_BLENDER_EXE.exists():
+            self.skipTest("Blender executable not present on host")
+        script = SCRIPT_DIR / "audit_newton_physics.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            blend_path = tmp_dir / "round2_demo.blend"
+            build_py = tmp_dir / "make_round2.py"
+            build_py.write_text(
+                """
+import bpy, bmesh, sys
+from pathlib import Path
+from mathutils import Matrix
+
+out_path = Path(sys.argv[sys.argv.index("--") + 1])
+bpy.ops.wm.read_factory_settings(use_empty=True)
+sc = bpy.context.scene
+sc.render.fps = 24
+sc.frame_start = 1
+sc.frame_end = 5
+
+# Outer closed 6m cube at origin
+bpy.ops.mesh.primitive_cube_add(size=6.0, location=(0.0, 0.0, 0.0))
+outer = bpy.context.active_object
+outer.name = "outer"
+
+def make_multi(name, centers):
+    me = bpy.data.meshes.new(name + "_me")
+    bm = bmesh.new()
+    for c in centers:
+        bmesh.ops.create_cube(bm, size=1.0, matrix=Matrix.Translation(c))
+    bm.to_mesh(me)
+    bm.free()
+    obj = bpy.data.objects.new(name, me)
+    sc.collection.objects.link(obj)
+    return obj
+
+# Disconnected 2-island meshes differing ONLY in vertex order (outside first vs inside first)
+make_multi("outside_first", [(9.0, 0.0, 0.0), (0.0, 0.0, 0.0)])
+make_multi("inside_first", [(0.0, 0.0, 0.0), (9.0, 0.0, 0.0)])
+make_multi("only_outside", [(9.0, 0.0, 0.0)])
+
+# Bound VFX objects: permanently hidden, always visible, and properly timed (visible F3..F5)
+bpy.ops.mesh.primitive_cube_add(size=0.5, location=(0.0, 0.0, 0.0))
+v_hidden = bpy.context.active_object
+v_hidden.name = "vfx_hidden"
+v_hidden.hide_render = True
+
+bpy.ops.mesh.primitive_cube_add(size=0.5, location=(0.0, 0.0, 0.0))
+v_ok = bpy.context.active_object
+v_ok.name = "vfx_timed_ok"
+for f in range(1, 6):
+    v_ok.hide_render = (f < 3)
+    v_ok.keyframe_insert(data_path="hide_render", frame=f)
+
+bpy.ops.wm.save_as_mainfile(filepath=str(out_path))
+""",
+                encoding="utf-8",
+            )
+            mk = subprocess.run(
+                [
+                    str(anp.DEFAULT_BLENDER_EXE),
+                    "--background", "--factory-startup", "--disable-autoexec", "--python-exit-code", "1",
+                    "--python", str(build_py), "--", str(blend_path),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(mk.returncode, 0, msg=mk.stdout + mk.stderr)
+
+            def run_cfg(name: str, cfg_obj):
+                out_p = tmp_dir / f"{name}.report.json"
+                cp = tmp_dir / f"{name}.cfg.json"
+                cp.write_text(json.dumps(cfg_obj), encoding="utf-8")
+                proc = subprocess.run(
+                    [sys.executable, str(script), "--blend", str(blend_path), "--config", str(cp), "--json-out", str(out_p)],
+                    capture_output=True,
+                    text=True,
+                )
+                return proc.returncode, json.loads(out_p.read_text(encoding="utf-8"))
+
+            # 1) Multi-component containment must FAIL regardless of vertex/island order, while only_outside PASSES
+            rc_out, rep_out = run_cfg("outside_first", {"clearance_pairs": [{"a": "outside_first", "b": "outer", "required_m": 0.5}]})
+            self.assertNotEqual(rc_out, 0)
+            self.assertEqual(rep_out["environment"]["min_clearance_seen_m"], 0.0)
+
+            rc_in, rep_in = run_cfg("inside_first", {"clearance_pairs": [{"a": "inside_first", "b": "outer", "required_m": 0.5}]})
+            self.assertNotEqual(rc_in, 0)
+            self.assertEqual(rep_in["environment"]["min_clearance_seen_m"], 0.0)
+
+            rc_ok, rep_ok = run_cfg("only_outside", {"clearance_pairs": [{"a": "only_outside", "b": "outer", "required_m": 0.5}]})
+            self.assertEqual(rc_ok, 0, msg=json.dumps(rep_ok, indent=2))
+            self.assertGreater(rep_ok["environment"]["min_clearance_seen_m"], 5.0)
+
+            # 2) Explicit frames=[2] MUST NOT be skipped when step=2
+            rc_s2, rep_s2 = run_cfg("skip2", {
+                "step": 2,
+                "clearance_pairs": [{"a": "outer", "b": "inside_first", "frames": [2]}],
+                "symmetry_objects": [{"name": "outer"}],
+            })
+            self.assertNotEqual(rc_s2, 0)
+            self.assertIn("CLEARANCE_PENETRATION", {v["code"] for v in rep_s2["violations"]})
+
+            # 3) Bound VFX permanently hidden -> FAIL; properly timed F3..F5 -> PASS
+            rc_hid, rep_hid = run_cfg("vfx_hidden", {
+                "impact_events": [{"name": "Flash", "object": "vfx_hidden", "impact_frame": 3, "fx_first_frame": 3}],
+            })
+            self.assertNotEqual(rc_hid, 0)
+            self.assertIn("BOUND_VFX_NEVER_VISIBLE", {v["code"] for v in rep_hid["violations"]})
+
+            rc_vok, rep_vok = run_cfg("vfx_ok", {
+                "impact_events": [{"name": "Flash", "object": "vfx_timed_ok", "impact_frame": 3, "fx_first_frame": 3}],
+            })
+            self.assertEqual(rc_vok, 0, msg=json.dumps(rep_vok, indent=2))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
